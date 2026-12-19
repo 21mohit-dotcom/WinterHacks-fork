@@ -482,3 +482,67 @@ test('a changed draw resets "sent" for the new pair', async () => {
   }
   assert.fail('redraw never changed the recipient');
 });
+
+// ---- Santa reveal ----------------------------------------------------------------
+
+test('nothing about Santas is shown until the organizer reveals them', async () => {
+  const { call } = setup();
+  const { adminToken, tokens } = await groupWith(call, ['Asha', 'Kabir', 'Meera', 'Rohan']);
+  await call('POST', '/api/admin/draw', { token: adminToken });
+  const before = (await call('GET', '/api/me', { token: tokens.Asha })).body;
+  assert.equal(before.reveal, null);
+  assert.equal(before.group.revealed, false);
+  assert.equal((await call('GET', '/api/admin', { token: adminToken })).body.reveal, null);
+});
+
+test('after the reveal everyone sees their Santa and the whole loop', async () => {
+  const { call } = setup();
+  const names = ['Asha', 'Kabir', 'Meera', 'Rohan', 'Zoya'];
+  const { adminToken, tokens } = await groupWith(call, names);
+  assert.equal((await call('POST', '/api/admin/reveal', { token: adminToken })).status, 409);
+  await call('POST', '/api/admin/draw', { token: adminToken });
+  const drew = await drawMap(call, tokens);
+
+  const revealed = await call('POST', '/api/admin/reveal', { token: adminToken });
+  assert.equal(revealed.status, 200);
+  // Revealing twice is harmless.
+  assert.equal((await call('POST', '/api/admin/reveal', { token: adminToken })).status, 200);
+
+  for (const name of names) {
+    const me = (await call('GET', '/api/me', { token: tokens[name] })).body;
+    assert.equal(me.group.revealed, true);
+    const santa = names.find((n) => drew[n] === name);
+    assert.equal(me.reveal.santa, santa);
+    // Every loop, read in order, matches the draw.
+    for (const loop of me.reveal.loops) {
+      loop.forEach((giver, i) => assert.equal(drew[giver], loop[(i + 1) % loop.length]));
+    }
+    assert.deepEqual(me.reveal.loops.flat().sort(), [...names].sort());
+  }
+  const admin = (await call('GET', '/api/admin', { token: adminToken })).body;
+  assert.deepEqual(admin.reveal.loops.flat().sort(), [...names].sort());
+  assert.equal(admin.reveal.santa, null);
+});
+
+test('after the reveal the group is closed to changes', async () => {
+  const { call } = setup();
+  const { groupId, joinCode, adminToken, tokens } = await groupWith(call, ['A', 'B', 'C', 'D']);
+  await call('POST', '/api/admin/draw', { token: adminToken });
+  await call('POST', '/api/admin/reveal', { token: adminToken });
+  const admin = (await call('GET', '/api/admin', { token: adminToken })).body;
+  const [a, b] = admin.people.map((p) => p.id);
+
+  const blocked = [
+    await call('POST', `/api/groups/${groupId}/join`, { body: { code: joinCode, name: 'Late' } }),
+    await call('POST', '/api/admin/draw', { token: adminToken, body: { redraw: true } }),
+    await call('POST', '/api/admin/rules', { token: adminToken, body: { a, b } }),
+    await call('POST', '/api/admin/rules/delete', { token: adminToken, body: { a, b } }),
+    await call('POST', `/api/admin/people/${a}/remove`, { token: adminToken }),
+  ];
+  for (const res of blocked) assert.equal(res.status, 409, JSON.stringify(res.body));
+
+  // Thank-you notes and "it arrived" still work.
+  const thanks = await call('POST', '/api/me/messages', { token: tokens.A, body: { to: 'santa', text: 'Thank you!' } });
+  assert.equal(thanks.status, 201);
+  assert.equal((await call('PUT', '/api/me/arrived', { token: tokens.A, body: {} })).status, 200);
+});

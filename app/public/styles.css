@@ -500,6 +500,37 @@ main.wide { max-width: 64rem; }
   border-top: 1px solid var(--rule);
 }
 
+/* The reveal */
+.reveal { border-color: var(--brass); }
+.reveal h2 { font-size: 1.25rem; color: var(--muted); }
+.reveal-name {
+  margin: 2px 0 20px;
+  font-family: var(--display);
+  font-size: clamp(2.75rem, 9vw, 4.5rem);
+  font-weight: 800;
+  line-height: 0.95;
+  color: var(--post-bright);
+  overflow-wrap: anywhere;
+}
+.loop-title { margin-top: 20px; }
+.loop { list-style: none; margin: 10px 0 0; padding: 0; border-left: 2px dashed var(--rule); }
+.loop + .loop { margin-top: 14px; }
+.loop li { position: relative; padding: 5px 0 5px 18px; color: var(--muted); }
+.loop li::before {
+  content: '';
+  position: absolute;
+  left: -5px;
+  top: 50%;
+  width: 8px;
+  height: 8px;
+  margin-top: -4px;
+  border-radius: 50%;
+  background: var(--rule);
+}
+.loop strong { color: var(--ink); font-weight: 700; }
+.loop-you::before { background: var(--post-bright); }
+.loop-you strong { color: var(--post-bright); }
+
 /* Gift tracking */
 .gift-block { margin-top: 18px; }
 .gift-block + .gift-block { margin-top: 22px; padding-top: 18px; border-top: 1px solid var(--rule); }

@@ -91,6 +91,28 @@ const threadFor = (messages, myRole) =>
 const sentTo = (person, recipientId) => (person?.gift && person.gift.to === recipientId ? person.gift : null);
 const arrivedFrom = (person, santaId) =>
   person?.arrived && santaId && person.arrived.from === santaId ? person.arrived : null;
+// Once the organizer reveals the Santas, the draw is final.
+function assertOpen(group) {
+  if (group.revealedAt) throw new HttpError(409, 'The Santas have been revealed, so this group is closed.');
+}
+
+// The draw as loops of names, each person giving to the next and the last
+// giving back to the first.
+function loopsOf(assignments, nameOf) {
+  const seen = new Set();
+  const loops = [];
+  for (const start of Object.keys(assignments)) {
+    if (seen.has(start)) continue;
+    const loop = [];
+    for (let at = start; at && !seen.has(at); at = assignments[at]) {
+      seen.add(at);
+      loop.push(nameOf(at));
+    }
+    loops.push(loop);
+  }
+  return loops;
+}
+
 const giftView = (gift, arrived) => ({
   sent: Boolean(gift),
   sentAt: gift?.sentAt ?? null,
@@ -145,6 +167,7 @@ export function createApi(store, { rng = Math.random, now = () => Date.now() } =
     exchangeDate: group.exchangeDate,
     organizerName: group.organizerName,
     status: group.status,
+    revealed: Boolean(group.revealedAt),
     peopleCount: active.length,
   });
 
@@ -233,6 +256,7 @@ export function createApi(store, { rng = Math.random, now = () => Date.now() } =
       if (!group || body.code !== group.joinCode) {
         throw new HttpError(404, 'This invite link is not valid. Ask your organizer to send it again.');
       }
+      assertOpen(group);
       const people = await activePeople(group.groupId);
       if (people.length >= MAX_PEOPLE) throw new HttpError(400, `This group is full (${MAX_PEOPLE} people).`);
       if (people.some((p) => p.name.toLowerCase() === name.toLowerCase())) {
@@ -270,6 +294,17 @@ export function createApi(store, { rng = Math.random, now = () => Date.now() } =
       await store.commit({ group: next, expectedVersion: group.version, participants: [me] });
       return { status: 201, body: { participantId, token: makeToken(group.groupId, participantId, secret) } };
     });
+  }
+
+  function revealFor(group, people, participantId) {
+    if (!group.revealedAt || group.status !== 'drawn') return null;
+    const nameOf = (id) => people.find((p) => p.participantId === id)?.name || 'Someone who left';
+    const santa = participantId ? santaOf(group, participantId) : null;
+    return {
+      at: group.revealedAt,
+      santa: santa ? nameOf(santa) : null,
+      loops: loopsOf(group.assignments, nameOf),
+    };
   }
 
   async function getMe(req) {
@@ -321,6 +356,7 @@ export function createApi(store, { rng = Math.random, now = () => Date.now() } =
         draw: myDraw,
         chat,
         incoming,
+        reveal: revealFor(group, people, me.participantId),
       },
     };
   }
@@ -442,6 +478,7 @@ export function createApi(store, { rng = Math.random, now = () => Date.now() } =
           shape: group.shape,
           gifts,
         },
+        reveal: revealFor(group, people, null),
         people: people.map((p) => ({
           id: p.participantId,
           name: p.name,
@@ -457,6 +494,7 @@ export function createApi(store, { rng = Math.random, now = () => Date.now() } =
   async function addRule(req) {
     return withRetry(async () => {
       const group = await asAdmin(req);
+      assertOpen(group);
       const people = await activePeople(group.groupId);
       const ids = people.map((p) => p.participantId);
       const { a, b } = req.body;
@@ -495,6 +533,7 @@ export function createApi(store, { rng = Math.random, now = () => Date.now() } =
   async function deleteRule(req) {
     return withRetry(async () => {
       const group = await asAdmin(req);
+      assertOpen(group);
       const { a, b } = req.body;
       const exclusions = group.exclusions.filter(([x, y]) => !((x === a && y === b) || (x === b && y === a)));
       await store.commit({ group: { ...group, exclusions }, expectedVersion: group.version });
@@ -505,6 +544,7 @@ export function createApi(store, { rng = Math.random, now = () => Date.now() } =
   async function runDraw(req) {
     return withRetry(async () => {
       const group = await asAdmin(req);
+      assertOpen(group);
       if (group.status === 'drawn' && req.body.redraw !== true) {
         throw new HttpError(409, 'Names are already drawn.');
       }
@@ -527,9 +567,23 @@ export function createApi(store, { rng = Math.random, now = () => Date.now() } =
     });
   }
 
+  // Swap day: everyone learns who their Santa was. Can't be undone, and the
+  // group closes so nothing can change the pairs afterwards.
+  async function revealRoute(req) {
+    return withRetry(async () => {
+      const group = await asAdmin(req);
+      if (group.status !== 'drawn') throw new HttpError(409, 'Draw names first.');
+      if (!group.revealedAt) {
+        await store.commit({ group: { ...group, revealedAt: now() }, expectedVersion: group.version });
+      }
+      return { status: 200, body: { ok: true } };
+    });
+  }
+
   async function removePersonRoute(req) {
     return withRetry(async () => {
       const group = await asAdmin(req);
+      assertOpen(group);
       const pid = req.params[0];
       const person = await store.getParticipant(group.groupId, pid);
       if (!person || !person.active) throw new HttpError(404, 'That person is not in this group.');
@@ -587,6 +641,7 @@ export function createApi(store, { rng = Math.random, now = () => Date.now() } =
     ['POST', /^\/api\/admin\/rules$/, addRule],
     ['POST', /^\/api\/admin\/rules\/delete$/, deleteRule],
     ['POST', /^\/api\/admin\/draw$/, runDraw],
+    ['POST', /^\/api\/admin\/reveal$/, revealRoute],
     ['POST', /^\/api\/admin\/people\/([\w-]+)\/remove$/, removePersonRoute],
   ];
 

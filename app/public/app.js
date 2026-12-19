@@ -569,6 +569,35 @@ function drawAreaHtml({ group, me, draw, people }) {
     ${hint ? `<p class="ship-hint" ${sealed ? 'hidden' : ''}>${esc(hint)}</p>` : ''}`;
 }
 
+// ---- The reveal ----------------------------------------------------------------
+
+function loopsHtml(loops, myName = '') {
+  return loops
+    .map(
+      (loop) => `
+      <ol class="loop">
+        ${loop
+          .map((giver, i) => {
+            const to = loop[(i + 1) % loop.length];
+            const mine = giver === myName || to === myName;
+            return `<li${mine ? ' class="loop-you"' : ''}><strong>${esc(giver)}</strong> gave to <strong>${esc(to)}</strong></li>`;
+          })
+          .join('')}
+      </ol>`,
+    )
+    .join('');
+}
+
+function revealHtml(reveal, myName) {
+  return `
+    <section class="panel reveal" aria-labelledby="reveal-title">
+      <h2 id="reveal-title">Your Santa was</h2>
+      <p class="reveal-name">${esc(reveal.santa || 'someone who has since left')}</p>
+      <h3>Who gave to whom</h3>
+      ${loopsHtml(reveal.loops, myName)}
+    </section>`;
+}
+
 // ---- Gift tracking -----------------------------------------------------------
 
 const dayOf = (ms) => longDay(new Date(ms));
@@ -822,6 +851,8 @@ async function renderMe(token, { quiet = false } = {}) {
         : ''
     }
 
+    ${data.reveal ? revealHtml(data.reveal, me.name) : ''}
+
     <section class="draw-area" aria-label="Your draw">${drawAreaHtml(data)}</section>
 
     <div id="gift-slot">${data.draw ? giftHtml(data, !me.opened || data.draw.updated) : ''}</div>
@@ -941,6 +972,12 @@ async function renderMe(token, { quiet = false } = {}) {
     const before = current;
     current = fresh;
 
+    if (fresh.reveal && !before.reveal) {
+      toast('The Santas are revealed.');
+      renderMe(token, { quiet: true });
+      return;
+    }
+
     if (!fresh.draw) {
       if (before.draw || fresh.people.length !== before.people.length) {
         area.innerHTML = drawAreaHtml(fresh);
@@ -1017,6 +1054,7 @@ async function renderAdmin(token, { quiet = false } = {}) {
   const invite = `${location.origin}/#/join/${group.groupId}/${group.joinCode}`;
   const adminLink = `${location.origin}/#/admin/${token}`;
   const drawn = group.status === 'drawn';
+  const revealed = Boolean(data.reveal);
   const opened = people.filter((p) => p.opened).length;
   const nameOf = (id) => people.find((p) => p.id === id)?.name || 'Someone';
   const shareText = `Join our Secret Santa, "${group.name}". Budget ${money(group.budget, group.currency)}, gifts on ${formatDay(group.exchangeDate)}. Add yourself and your wishlist here: ${invite}`;
@@ -1073,7 +1111,7 @@ async function renderAdmin(token, { quiet = false } = {}) {
                     <span class="pill ${p.hasWishlist ? 'pill-done' : ''}">${p.hasWishlist ? 'Wishlist added' : 'No wishlist yet'}</span>
                     ${drawn ? `<span class="pill ${p.opened ? 'pill-done' : ''}">${p.opened ? 'Opened envelope' : 'Not opened yet'}</span>` : ''}
                   </span>
-                  <button type="button" class="link-btn" data-remove="${esc(p.id)}" data-name="${esc(p.name)}" aria-label="Remove ${esc(p.name)}">Remove</button>
+                  ${revealed ? '' : `<button type="button" class="link-btn" data-remove="${esc(p.id)}" data-name="${esc(p.name)}" aria-label="Remove ${esc(p.name)}">Remove</button>`}
                 </li>`,
                 )
                 .join('')}
@@ -1086,7 +1124,9 @@ async function renderAdmin(token, { quiet = false } = {}) {
       <h2>Keep people apart</h2>
       <p class="panel-intro">Stop couples, siblings or flatmates from drawing each other.</p>
       ${
-        people.length >= 2
+        revealed
+          ? ''
+          : people.length >= 2
           ? `<form id="rule-form" class="rule-form" novalidate>
                <label class="visually-hidden" for="r-a">First person</label>
                <select id="r-a" name="a">${options(0)}</select>
@@ -1106,7 +1146,7 @@ async function renderAdmin(token, { quiet = false } = {}) {
                   ([a, b]) => `
                 <li>
                   <span>${esc(nameOf(a))} and ${esc(nameOf(b))} won't draw each other</span>
-                  <button type="button" class="link-btn" data-unrule="${esc(a)}|${esc(b)}">Remove rule</button>
+                  ${revealed ? '' : `<button type="button" class="link-btn" data-unrule="${esc(a)}|${esc(b)}">Remove rule</button>`}
                 </li>`,
                 )
                 .join('')}
@@ -1117,7 +1157,13 @@ async function renderAdmin(token, { quiet = false } = {}) {
 
     <section class="panel">
       ${
-        drawn
+        revealed
+          ? `<h2>Santas revealed</h2>
+             <p class="panel-intro">Everyone can now see who drew them. The group is closed, so nothing about the draw can change.</p>
+             ${group.gifts ? `<p class="gift-totals">${group.gifts.sent} of ${people.length} ${people.length === 1 ? 'gift' : 'gifts'} sent, ${group.gifts.arrived} arrived.</p>` : ''}
+             <h3 class="loop-title">Who gave to whom</h3>
+             ${loopsHtml(data.reveal.loops)}`
+          : drawn
           ? `<h2>Names are drawn</h2>
              <p class="panel-intro">${opened} of ${people.length} ${people.length === 1 ? 'person has' : 'people have'} opened their envelope.</p>
              <progress max="${Math.max(people.length, 1)}" value="${opened}" aria-label="Envelopes opened">${opened} of ${people.length}</progress>
@@ -1129,7 +1175,11 @@ async function renderAdmin(token, { quiet = false } = {}) {
                  : ''
              }
              <p class="hint">Late joiners are slotted in by changing just one person's envelope. If someone drops out, remove them above: at most two envelopes change, and nobody is told whose.</p>
-             <div class="btn-row"><button type="button" class="btn btn-quiet" id="redraw">Redraw everyone</button></div>`
+             <div class="btn-row">
+               <button type="button" class="btn" id="reveal">Reveal the Santas</button>
+               <button type="button" class="btn btn-quiet" id="redraw">Redraw everyone</button>
+             </div>
+             <p class="hint">Reveal on swap day, once gifts are opened. Everyone then sees who drew them.</p>`
           : `<h2>Draw names</h2>
              <p class="panel-intro">When everyone has joined, draw names. Each person opens their own envelope to see who they're buying for. You won't see the pairs, and neither will anyone else.</p>
              <p class="form-error" id="draw-error" role="alert"></p>
@@ -1236,6 +1286,22 @@ async function renderAdmin(token, { quiet = false } = {}) {
     }),
   );
 
+  app.querySelector('#reveal')?.addEventListener('click', async () => {
+    const ok = await confirmAction({
+      title: 'Reveal every Santa?',
+      body: "Everyone will see who drew them, and who gave to whom across the group. This can't be undone, and the group closes: no more joins, removals, rules or redraws.",
+      action: 'Reveal Santas',
+    });
+    if (!ok) return;
+    try {
+      await api('/admin/reveal', { method: 'POST', token });
+      toast('Santas revealed.');
+      refresh();
+    } catch (err) {
+      toast(err.message);
+    }
+  });
+
   app.querySelector('#redraw')?.addEventListener('click', async () => {
     const ok = await confirmAction({
       title: 'Redraw everyone?',
@@ -1253,7 +1319,7 @@ async function renderAdmin(token, { quiet = false } = {}) {
   });
 
   // Keep the list fresh as friends join and open envelopes.
-  const signature = (d) => JSON.stringify([d.people, d.rules, d.group.status, d.group.gifts]);
+  const signature = (d) => JSON.stringify([d.people, d.rules, d.group.status, d.group.gifts, d.reveal]);
   startPolling(async () => {
     try {
       const fresh = await api('/admin', { token });
