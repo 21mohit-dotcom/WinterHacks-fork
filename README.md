@@ -34,8 +34,10 @@ Secret Santa over WhatsApp and hits the same problems:
 | **Dropouts without spoilers** | If someone leaves after the draw, the person who drew them gets a new name and at most one other envelope changes. Everyone else keeps theirs, and nobody is told whose changed. |
 | **Late joiners** | Someone who joins after the draw is slotted in by changing exactly one other envelope. |
 | **Ask without giving yourself away** | Santas can ask the person they drew a question ("what size do you wear?"), and that person can reply to "Your Santa" without knowing who it is. Only the two people in a conversation can read it. |
+| **Gift ideas from Amazon Bedrock** | Stuck? Amazon Nova on Amazon Bedrock suggests five specific ideas under the budget, from the wishlist, the city and anything the Santa knows about the person. Names and delivery notes are never sent. |
+| **Guess your Santa** | Before the reveal, anyone can lock in a guess at who drew them. At the reveal each person learns whether they were right, and the group sees how many guessed correctly. |
 | **Gift tracking** | Mark your gift sent, with an optional courier and tracking number; your person taps "It arrived". The organizer sees only totals ("3 of 5 gifts sent, 1 arrived"), so an organizer who's also playing can't work out their own Santa. |
-| **The reveal** | On swap day the organizer reveals the Santas. Everyone sees who drew them and the whole loop of who gave to whom, and the group closes. |
+| **The reveal** | On swap day the organizer reveals the Santas. Everyone sees who drew them, whether their guess was right, and the whole loop of who gave to whom, and the group closes. |
 | **Reminders** | Add the swap day and a "post your gift by" date to your own calendar, and send your private link to yourself on WhatsApp or email so it's never lost. |
 | **A winter night** | Snow falls and settles where real snow could: on boxes, buttons, lines and the flat tops of big letters. Sweep through it with the pointer or tap to knock it loose. Turned off for anyone who prefers reduced motion. |
 
@@ -105,6 +107,7 @@ flowchart LR
   B[Browser<br/>static web app] -->|HTTPS| G[Amazon API Gateway<br/>HTTP API, throttled]
   G --> L[AWS Lambda<br/>Node.js 22, arm64]
   L -->|GetItem / Query / TransactWriteItems| D[(Amazon DynamoDB<br/>on-demand, TTL)]
+  L -->|Converse| R[Amazon Bedrock<br/>Amazon Nova Lite]
 ```
 
 - **One Lambda serves the app and the API.** `GET /` returns the web app;
@@ -116,6 +119,13 @@ flowchart LR
   are written with `TransactWriteItems` and optimistic locking on a version
   number, so two organizer clicks can never corrupt the draw. Wishlist saves
   use a conditional update so a removed person can't reappear.
+- **Amazon Bedrock for gift ideas.** The Lambda calls the Bedrock Converse
+  API with Amazon Nova Lite through the APAC cross-region inference profile
+  (`GiftIdeasModel` in the template; leave it empty to turn AI ideas off).
+  The prompt holds only the wishlist, city, budget and the Santa's hint, and
+  treats them as information, never instructions. Each Santa gets eight
+  rounds, and the last ideas are saved on their DynamoDB item. If Bedrock is
+  unavailable, ideas come from the wishlist and the page says so.
 - **TTL.** Groups and their people delete themselves 45 days after the gift
   exchange.
 - **No dependencies.** The Lambda uses the AWS SDK v3 that ships with the
@@ -135,6 +145,10 @@ flowchart LR
 - Questions are stored against the giver and recipient pair and returned only
   to those two. The recipient's side never includes the Santa's name, and the
   organizer API has no way to read them.
+- Gift ideas send Amazon Bedrock only the wishlist, city, budget and the
+  Santa's own hint: never anyone's name or delivery note (a test asserts it).
+- A guess at your Santa is shown to nobody, not even the organizer, until
+  the reveal.
 - Gift status reaches the organizer as totals only. Showing who has sent a gift
   would let an organizer who also plays narrow down their own Santa.
 - Strict Content Security Policy, `no-referrer`, and all user text is escaped.
@@ -145,7 +159,7 @@ Requires Node.js 20 or newer. There is nothing to install.
 
 ```bash
 npm run dev     # http://localhost:3000, data kept in .data/local-db.json
-npm test        # 40 tests: draw engine, API, privacy, questions, gifts, reveal
+npm test        # 44 tests: draw engine, API, privacy, questions, gifts, ideas, guesses, reveal
 ```
 
 The local server converts each request into the same API Gateway (payload v2)
@@ -234,6 +248,8 @@ All requests and responses are JSON. Person and organizer endpoints take
 | `POST /api/me/opened` | person | Mark your envelope as opened. |
 | `POST /api/me/messages` | person | `{"to": "recipient" or "santa", "text"}`. Ask the person you drew, or reply to your Santa. |
 | `PUT /api/me/gift` | person | Mark your gift sent, with an optional `courier` and `tracking`. `{"sent": false}` undoes it. |
+| `POST /api/me/ideas` | person | `{"hint"}` optional. Gift ideas for the person you drew, from Amazon Bedrock. Eight rounds per Santa. |
+| `PUT /api/me/guess` | person | `{"name"}`. Lock in a guess at who your Santa is, before the reveal. |
 | `PUT /api/me/arrived` | person | Say the gift from your Santa arrived. `{"arrived": false}` undoes it. |
 | `GET /api/admin` | organizer | People, rules, who has opened their envelope, gift totals. Never the draw before the reveal. |
 | `POST /api/admin/rules` | organizer | Keep two people apart. Refused with a reason if impossible. |
@@ -249,6 +265,7 @@ app/                    the Lambda function (CodeUri in template.yaml)
   handler.mjs           API Gateway entry point
   lib/draw.mjs          draw engine: loop search, matching, minimal repairs
   lib/api.mjs           routes, validation, privacy rules
+  lib/ideas.mjs         gift ideas from Amazon Bedrock, with a wishlist fallback
   lib/store-*.mjs       DynamoDB store and an in-memory store with one interface
   lib/tokens.mjs        private links: random secrets, hashed at rest
   lib/static.mjs        serves the web app with security headers
@@ -262,7 +279,8 @@ template.yaml           AWS SAM template
 
 ## Built with
 
-- AWS Lambda, Amazon API Gateway (HTTP API), Amazon DynamoDB, AWS SAM CLI
+- AWS Lambda, Amazon API Gateway (HTTP API), Amazon DynamoDB, Amazon Bedrock
+  (Amazon Nova Lite), AWS SAM CLI
 - Node.js 22, no npm dependencies
 - Fonts: [Big Shoulders Display](https://fonts.google.com/specimen/Big+Shoulders+Display)
   and [Atkinson Hyperlegible](https://fonts.google.com/specimen/Atkinson+Hyperlegible),

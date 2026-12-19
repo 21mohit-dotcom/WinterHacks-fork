@@ -20,9 +20,10 @@ rules ("Kabir and Meera are a couple, keep them apart") and draws names. Each
 person then tears open a private envelope that shows only who they're buying
 for, that person's wishlist and delivery note, and a courier deadline if they
 live in another city. The organizer can run everything but can never see the
-draw. Santas can ask their person questions anonymously, mark the gift sent
-(the recipient taps "It arrived"), and on swap day the organizer reveals every
-Santa. It all sits on a winter night where snow settles on the page and can be
+draw. Stuck Santas get gift ideas under the budget from Amazon Bedrock. Santas
+can ask their person questions anonymously and mark the gift sent (the
+recipient taps "It arrived"). Everyone can lock in a guess at who drew them,
+and on swap day the organizer reveals every Santa and who guessed right. It all sits on a winter night where snow settles on the page and can be
 pushed around.
 
 ## The hard part
@@ -53,6 +54,9 @@ dropout without revealing the assignments.
   dropouts and joins are written with `TransactWriteItems` and optimistic
   locking, so simultaneous clicks can't corrupt a draw. A TTL deletes each
   group 45 days after the exchange.
+- **Amazon Bedrock** writes gift ideas with Amazon Nova Lite through the
+  Converse API. It sees only the wishlist, city, budget and the Santa's hint,
+  never a name or delivery note, and each Santa gets eight rounds.
 - **AWS SAM CLI** defines and deploys the whole stack from `template.yaml` with
   one `sam deploy`.
 
@@ -64,7 +68,7 @@ API Gateway or Lambda logs, and the organizer API never returns the draw.
 
 Open the live app, start a group, and open the invite link in a second browser
 or a private window to join as a friend. To run it without AWS: `npm run dev`
-(no dependencies) and `npm test` (40 tests).
+(no dependencies) and `npm test` (44 tests).
 
 ## AI tools used
 
