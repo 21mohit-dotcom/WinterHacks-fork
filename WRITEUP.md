@@ -20,7 +20,10 @@ rules ("Kabir and Meera are a couple, keep them apart") and draws names. Each
 person then tears open a private envelope that shows only who they're buying
 for, that person's wishlist and delivery note, and a courier deadline if they
 live in another city. The organizer can run everything but can never see the
-draw.
+draw. Santas can ask their person questions anonymously, mark the gift sent
+(the recipient taps "It arrived"), and on swap day the organizer reveals every
+Santa. It all sits on a winter night where snow settles on the page and can be
+pushed around.
 
 ## The hard part
 
@@ -61,7 +64,7 @@ API Gateway or Lambda logs, and the organizer API never returns the draw.
 
 Open the live app, start a group, and open the invite link in a second browser
 or a private window to join as a friend. To run it without AWS: `npm run dev`
-(no dependencies) and `npm test` (29 tests).
+(no dependencies) and `npm test` (40 tests).
 
 ## AI tools used
 
@@ -69,6 +72,6 @@ Claude Code (Anthropic) was used to write the code, tests and documentation.
 
 ## What's next
 
-Email or WhatsApp reminders through Amazon SES or SNS when names are drawn, an
-anonymous "ask your Santa a question" thread, and gift-swap groups that repeat
-every year without anyone drawing the same person twice.
+Email or WhatsApp reminders through Amazon SES or SNS when names are drawn or
+a question arrives, and gift-swap groups that repeat every year without anyone
+drawing the same person twice.

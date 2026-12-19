@@ -3,13 +3,14 @@
 Draw names for a Christmas gift exchange with friends in different cities.
 Set a budget, send one invite link, keep couples from drawing each other, and
 let everyone tear open a private envelope that shows only the person they're
-buying for.
+buying for. Then ask your person questions without giving yourself away,
+track the gift until it arrives, and reveal every Santa on the day.
 
 Built for **Winter Hacks 2026** (WeMakeDevs × AWS Builder Center). Runs on
 **AWS Lambda, Amazon API Gateway and Amazon DynamoDB**, deployed with the
 **AWS SAM CLI**.
 
-![Start page with a sealed airmail envelope](docs/screenshots/start-page.jpg)
+![The start page at night: string lights, a moon, and snow settling on the headline](docs/screenshots/start-page.jpg)
 
 ## Who it's for
 
@@ -32,10 +33,23 @@ Secret Santa over WhatsApp and hits the same problems:
 | **Keep people apart** | Rules stop couples, siblings or flatmates from drawing each other. Impossible rules are refused with a reason a person can act on. |
 | **Dropouts without spoilers** | If someone leaves after the draw, the person who drew them gets a new name and at most one other envelope changes. Everyone else keeps theirs, and nobody is told whose changed. |
 | **Late joiners** | Someone who joins after the draw is slotted in by changing exactly one other envelope. |
+| **Ask without giving yourself away** | Santas can ask the person they drew a question ("what size do you wear?"), and that person can reply to "Your Santa" without knowing who it is. Only the two people in a conversation can read it. |
+| **Gift tracking** | Mark your gift sent, with an optional courier and tracking number; your person taps "It arrived". The organizer sees only totals ("3 of 5 gifts sent, 1 arrived"), so an organizer who's also playing can't work out their own Santa. |
+| **The reveal** | On swap day the organizer reveals the Santas. Everyone sees who drew them and the whole loop of who gave to whom, and the group closes. |
+| **Reminders** | Add the swap day and a "post your gift by" date to your own calendar, and send your private link to yourself on WhatsApp or email so it's never lost. |
+| **A winter night** | Snow falls and settles where real snow could: on boxes, buttons, lines and the flat tops of big letters. Sweep through it with the pointer or tap to knock it loose. Turned off for anyone who prefers reduced motion. |
 
 | Envelope opened | Someone dropped out |
 |---|---|
-| ![An opened envelope showing the recipient, budget, wishlist and delivery note](docs/screenshots/envelope-opened.jpg) | ![The remove dialog explaining that only one envelope changes](docs/screenshots/remove-dialog.jpg) |
+| ![An opened envelope for Kabir in Mumbai, with his wishlist, delivery note and a courier-by date](docs/screenshots/envelope-opened.jpg) | ![The remove dialog explaining that only one or two envelopes change and nobody is told whose](docs/screenshots/remove-dialog.jpg) |
+
+| Questions | Gift tracking |
+|---|---|
+| ![Asha asks Rohan a question and Rohan replies to "mystery Santa"](docs/screenshots/questions.jpg) | ![The gifts panel: mark your gift sent, and "Your Santa sent it with Delhivery" with an "It arrived" button](docs/screenshots/gift-tracking.jpg) |
+
+| The organizer's view | The reveal |
+|---|---|
+| ![Opened and gift progress as totals only, with Reveal the Santas and Redraw buttons](docs/screenshots/organizer-page.jpg) | ![Your Santa was Kabir, and the full loop of who gave to whom](docs/screenshots/reveal.jpg) |
 
 ## The hard part: a valid draw, then changing as little as possible
 
@@ -96,7 +110,9 @@ flowchart LR
 - **One Lambda serves the app and the API.** `GET /` returns the web app;
   `/api/*` is the JSON API. One `sam deploy` gives you one URL.
 - **DynamoDB, single table.** `pk = GROUP#<id>`, `sk = META` holds the group,
-  rules and draw; `sk = P#<id>` holds each person. Draws, dropouts and joins
+  rules, draw and reveal; `sk = P#<id>` holds each person and their gift
+  status; `sk = MSG#<giver>#<recipient>#<time>` holds each question and reply,
+  read back with one `Query` per conversation. Draws, dropouts and joins
   are written with `TransactWriteItems` and optimistic locking on a version
   number, so two organizer clicks can never corrupt the draw. Wishlist saves
   use a conditional update so a removed person can't reappear.
@@ -116,6 +132,11 @@ flowchart LR
 - Links live in the URL fragment (`#/me/...`), which browsers never send to the
   server, so tokens never appear in API Gateway or Lambda logs.
 - Wishlists and delivery notes are returned only to the one person who drew you.
+- Questions are stored against the giver and recipient pair and returned only
+  to those two. The recipient's side never includes the Santa's name, and the
+  organizer API has no way to read them.
+- Gift status reaches the organizer as totals only. Showing who has sent a gift
+  would let an organizer who also plays narrow down their own Santa.
 - Strict Content Security Policy, `no-referrer`, and all user text is escaped.
 
 ## Run it locally (no AWS account needed)
@@ -124,7 +145,7 @@ Requires Node.js 20 or newer. There is nothing to install.
 
 ```bash
 npm run dev     # http://localhost:3000, data kept in .data/local-db.json
-npm test        # 29 tests: draw engine, API, privacy, Lambda handler
+npm test        # 40 tests: draw engine, API, privacy, questions, gifts, reveal
 ```
 
 The local server converts each request into the same API Gateway (payload v2)
@@ -208,13 +229,17 @@ All requests and responses are JSON. Person and organizer endpoints take
 | `POST /api/groups` | anyone | Create a group. Returns the organizer token and invite code. |
 | `GET /api/groups/:id/invite?code=` | invite link | Group name, budget, date and head count. |
 | `POST /api/groups/:id/join` | invite link | Join. Returns your private token. Joining after the draw splices you in. |
-| `GET /api/me` | person | Your group, wishlist and, after the draw, your one recipient. |
+| `GET /api/me` | person | Your group and wishlist; after the draw, your one recipient, both question threads and gift status; after the reveal, your Santa. |
 | `PUT /api/me` | person | Update your city, wishlist or delivery note. |
 | `POST /api/me/opened` | person | Mark your envelope as opened. |
-| `GET /api/admin` | organizer | People, rules, who has opened their envelope. Never the draw. |
+| `POST /api/me/messages` | person | `{"to": "recipient" or "santa", "text"}`. Ask the person you drew, or reply to your Santa. |
+| `PUT /api/me/gift` | person | Mark your gift sent, with an optional `courier` and `tracking`. `{"sent": false}` undoes it. |
+| `PUT /api/me/arrived` | person | Say the gift from your Santa arrived. `{"arrived": false}` undoes it. |
+| `GET /api/admin` | organizer | People, rules, who has opened their envelope, gift totals. Never the draw before the reveal. |
 | `POST /api/admin/rules` | organizer | Keep two people apart. Refused with a reason if impossible. |
 | `POST /api/admin/rules/delete` | organizer | Remove a rule. |
 | `POST /api/admin/draw` | organizer | Draw names (`{"redraw": true}` to redraw everyone). |
+| `POST /api/admin/reveal` | organizer | Reveal every Santa to the group and close it. |
 | `POST /api/admin/people/:id/remove` | organizer | Remove a dropout with the smallest possible change. |
 
 ## Project layout
@@ -227,7 +252,9 @@ app/                    the Lambda function (CodeUri in template.yaml)
   lib/store-*.mjs       DynamoDB store and an in-memory store with one interface
   lib/tokens.mjs        private links: random secrets, hashed at rest
   lib/static.mjs        serves the web app with security headers
-  public/               the web app (HTML, CSS, JS)
+  public/               the web app: plain HTML, CSS and JavaScript
+    snow.js             snow that settles on the page and can be pushed around
+    holiday.js          string lights, stars, the moon and the pines
 local/server.mjs        local dev server that calls the real Lambda handler
 test/                   node:test suites
 template.yaml           AWS SAM template
