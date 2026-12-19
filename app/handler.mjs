@@ -2,6 +2,7 @@
 // /api/* goes to the JSON API; everything else is the static web app.
 import { getStore } from './lib/store.mjs';
 import { createApi } from './lib/api.mjs';
+import { createIdeas } from './lib/ideas.mjs';
 import { serveStatic, SECURITY_HEADERS } from './lib/static.mjs';
 
 let apiPromise;
@@ -11,7 +12,7 @@ export const handler = async (event) => {
   const path = event.rawPath || '/';
 
   if (path.startsWith('/api/')) {
-    apiPromise ??= getStore().then((store) => createApi(store));
+    apiPromise ??= getStore().then((store) => createApi(store, { ideas: createIdeas() }));
     const api = await apiPromise;
 
     let rawBody = event.body || '';

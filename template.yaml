@@ -2,14 +2,21 @@ AWSTemplateFormatVersion: '2010-09-09'
 Transform: AWS::Serverless-2016-10-31
 Description: >
   Secret Santa, Sorted. Private gift-exchange draws for friends in different
-  cities. One Lambda serves the web app and the API; DynamoDB stores groups.
+  cities. One Lambda serves the web app and the API; DynamoDB stores groups;
+  Amazon Bedrock suggests gift ideas.
+
+Parameters:
+  GiftIdeasModel:
+    Type: String
+    Default: apac.amazon.nova-lite-v1:0
+    Description: Bedrock model or inference profile that writes gift ideas. Leave empty to turn AI ideas off.
 
 Globals:
   Function:
     Runtime: nodejs22.x
     Architectures: [arm64]
     MemorySize: 256
-    Timeout: 10
+    Timeout: 25
 
 Resources:
   SantaTable:
@@ -46,9 +53,17 @@ Resources:
       Environment:
         Variables:
           TABLE_NAME: !Ref SantaTable
+          BEDROCK_MODEL_ID: !Ref GiftIdeasModel
       Policies:
         - DynamoDBCrudPolicy:
             TableName: !Ref SantaTable
+        # Gift ideas: call Amazon Nova through a cross-region inference profile.
+        - Statement:
+            - Effect: Allow
+              Action: bedrock:InvokeModel
+              Resource:
+                - !Sub arn:aws:bedrock:${AWS::Region}:${AWS::AccountId}:inference-profile/*
+                - arn:aws:bedrock:*::foundation-model/amazon.nova-*
       Events:
         Everything:
           Type: HttpApi

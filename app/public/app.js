@@ -694,6 +694,71 @@ function revealHtml(reveal, myName) {
     </section>`;
 }
 
+// ---- Gift ideas ----------------------------------------------------------------
+
+const IDEA_SOURCE = {
+  bedrock: 'Suggested by Amazon Nova on Amazon Bedrock. Check prices before you buy.',
+  wishlist: 'Quick ideas from their wishlist.',
+};
+
+function ideaListHtml(ideas) {
+  if (!ideas.list.length) return '';
+  return `
+    <ol class="idea-list">
+      ${ideas.list
+        .map(
+          (i) => `<li>
+            <div class="idea-head"><strong>${esc(i.title)}</strong>${i.price ? `<span class="idea-price">${esc(i.price)}</span>` : ''}</div>
+            ${i.why ? `<p>${esc(i.why)}</p>` : ''}
+          </li>`,
+        )
+        .join('')}
+    </ol>
+    <p class="hint idea-source">${esc(IDEA_SOURCE[ideas.source] || '')}</p>`;
+}
+
+function ideasHtml(data, group, sealed) {
+  const name = data.draw.recipient.name;
+  const ideas = data.draw.ideas;
+  const again = ideas.list.length > 0;
+  return `
+    <section class="panel ideas" aria-labelledby="ideas-title" data-needs-open ${sealed ? 'hidden' : ''}>
+      <h2 id="ideas-title">Gift ideas</h2>
+      <p class="panel-intro">Stuck on what to get ${esc(name)}? Get ideas under ${esc(money(group.budget, group.currency))} from their wishlist and anything you know about them. Their name and delivery note are never sent.</p>
+      <form class="ideas-form" novalidate>
+        <div class="field">
+          <label for="i-hint">What you know about them</label>
+          <textarea id="i-hint" name="hint" maxlength="300" placeholder="Optional. Loves chess, drinks filter coffee, just moved to a new flat">${esc(ideas.hint)}</textarea>
+        </div>
+        <p class="form-error" role="alert"></p>
+        <div class="btn-row">
+          <button class="btn btn-primary" type="submit" ${ideas.left ? '' : 'disabled'}>${again ? 'Suggest different ideas' : 'Suggest gift ideas'}</button>
+          <span class="hint ideas-left">${ideas.left ? `${ideas.left} ${ideas.left === 1 ? 'round' : 'rounds'} left` : 'No rounds left'}</span>
+        </div>
+      </form>
+      <div data-idea-list aria-live="polite">${ideaListHtml(ideas)}</div>
+    </section>`;
+}
+
+function wireIdeas(root, token, onIdeas) {
+  const form = root.querySelector('.ideas-form');
+  if (!form) return;
+  form.addEventListener('submit', async (event) => {
+    event.preventDefault();
+    const error = form.querySelector('.form-error');
+    error.textContent = '';
+    const hint = String(new FormData(form).get('hint') || '');
+    await busy(form.querySelector('[type=submit]'), 'Thinking…', async () => {
+      try {
+        const ideas = await api('/me/ideas', { method: 'POST', token, body: { hint } });
+        onIdeas(ideas);
+      } catch (err) {
+        error.textContent = err.message;
+      }
+    });
+  });
+}
+
 // ---- Gift tracking -----------------------------------------------------------
 
 const dayOf = (ms) => longDay(new Date(ms));
@@ -957,6 +1022,8 @@ async function renderMe(token, { quiet = false } = {}) {
 
     <section class="draw-area" aria-label="Your draw">${drawAreaHtml(data)}</section>
 
+    <div id="ideas-slot">${data.draw && !data.reveal ? ideasHtml(data, group, !me.opened || data.draw.updated) : ''}</div>
+
     <div id="gift-slot">${data.draw ? giftHtml(data, !me.opened || data.draw.updated) : ''}</div>
 
     <div id="chat-slot">${data.draw ? chatHtml(data, !me.opened || data.draw.updated) : ''}</div>
@@ -1014,6 +1081,15 @@ async function renderMe(token, { quiet = false } = {}) {
   const area = app.querySelector('.draw-area');
   const chatSlot = app.querySelector('#chat-slot');
   const giftSlot = app.querySelector('#gift-slot');
+  const ideasSlot = app.querySelector('#ideas-slot');
+  const mountIdeas = (d) => {
+    ideasSlot.innerHTML = d.draw && !d.reveal ? ideasHtml(d, group, !d.me.opened || d.draw.updated) : '';
+    wireIdeas(ideasSlot, token, (ideas) => {
+      current = { ...current, draw: { ...current.draw, ideas } };
+      mountIdeas({ ...current, me: { ...current.me, opened: true }, draw: { ...current.draw, updated: false } });
+      ideasSlot.querySelector('.idea-list')?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+    });
+  };
   const wireArea = () =>
     wireEnvelope(area, async () => {
       area.querySelector('.ship-hint')?.removeAttribute('hidden');
@@ -1072,6 +1148,7 @@ async function renderMe(token, { quiet = false } = {}) {
   // the draw changes), and pick up new questions and replies. Only the parts
   // that changed are redrawn, so a half-typed wishlist or message survives.
   let current = data;
+  mountIdeas(data);
   async function poll() {
     let fresh;
     try {
@@ -1098,6 +1175,7 @@ async function renderMe(token, { quiet = false } = {}) {
         area.innerHTML = drawAreaHtml(fresh);
         chatSlot.innerHTML = '';
         giftSlot.innerHTML = '';
+        ideasSlot.innerHTML = '';
       }
       return;
     }
@@ -1110,6 +1188,7 @@ async function renderMe(token, { quiet = false } = {}) {
       wireArea();
       mountChat(fresh);
       mountGift(fresh);
+      mountIdeas(fresh);
       toast(before.draw ? 'Your draw changed. Open your envelope again.' : 'Names are drawn. Your envelope is here.');
       return;
     }

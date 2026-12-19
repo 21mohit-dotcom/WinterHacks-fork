@@ -546,3 +546,62 @@ test('after the reveal the group is closed to changes', async () => {
   assert.equal(thanks.status, 201);
   assert.equal((await call('PUT', '/api/me/arrived', { token: tokens.A, body: {} })).status, 200);
 });
+
+test('a Santa gets gift ideas for the person they drew, with a limit', async () => {
+  const seen = [];
+  const ideas = async (input) => {
+    seen.push(input);
+    return { source: 'bedrock', ideas: [{ title: 'Chess clock', why: 'They play blitz.', price: '₹450' }] };
+  };
+  const store = createMemoryStore();
+  const api = createApi(store, { ideas });
+  const call = (method, path, body, token) =>
+    api({ method, path, headers: token ? { authorization: `Bearer ${token}` } : {}, rawBody: body ? JSON.stringify(body) : '' });
+
+  const made = await call('POST', '/api/groups', { name: 'Ideas', organizerName: 'Org', budget: 500, exchangeDate: SWAP_DAY });
+  const { groupId, joinCode, adminToken } = made.body;
+  const tokens = {};
+  for (const [name, wishlist, notes] of [['Asha', 'chess things', 'Flat 4B, MG Road'], ['Kabir', 'coffee', ''], ['Meera', 'books', '']]) {
+    const res = await call('POST', `/api/groups/${groupId}/join`, { code: joinCode, name, wishlist, notes, city: 'Delhi' });
+    tokens[name] = res.body.token;
+  }
+  const early = await call('POST', '/api/me/ideas', {}, tokens.Asha);
+  assert.equal(early.status, 409);
+
+  await call('POST', '/api/admin/draw', {}, adminToken);
+  const res = await call('POST', '/api/me/ideas', { hint: 'plays blitz' }, tokens.Kabir);
+  assert.equal(res.status, 200);
+  assert.equal(res.body.list[0].title, 'Chess clock');
+  assert.equal(res.body.left, 7);
+
+  // Only the wishlist, city, budget and hint are sent: no names, no notes.
+  const sent = JSON.stringify(seen[0]);
+  assert.ok(!/Asha|Kabir|Meera|MG Road/.test(sent));
+  assert.equal(seen[0].hint, 'plays blitz');
+  assert.equal(seen[0].budget, 500);
+
+  const me = await call('GET', '/api/me', null, tokens.Kabir);
+  assert.equal(me.body.draw.ideas.list.length, 1);
+
+  for (let i = 0; i < 7; i++) await call('POST', '/api/me/ideas', {}, tokens.Kabir);
+  const over = await call('POST', '/api/me/ideas', {}, tokens.Kabir);
+  assert.equal(over.status, 429);
+});
+
+test('gift ideas are read safely from model output', async () => {
+  const { parseIdeas, wishlistIdeas } = await import('../app/lib/ideas.mjs');
+  const raw = 'Sure! {"ideas":[{"title":"Board game","why":"Fun","price":"₹400"},{"title":""}]} hope that helps';
+  assert.deepEqual(parseIdeas(raw), [{ title: 'Board game', why: 'Fun', price: '₹400' }]);
+  assert.deepEqual(parseIdeas('no json here'), []);
+  const fallback = wishlistIdeas({ wishlist: '- Novels\n- https://x.test/item Scented candle', budget: 500, currency: 'INR' });
+  assert.equal(fallback[0].title, 'Novels');
+  assert.equal(fallback[1].title, 'Scented candle');
+});
+
+test('wishlist ideas keep one line per item', async () => {
+  const { createIdeas } = await import('../app/lib/ideas.mjs');
+  const suggest = createIdeas({ modelId: '' });
+  const res = await suggest({ wishlist: 'Sketchbook\nWatercolours', budget: 600, currency: 'INR' });
+  assert.equal(res.source, 'wishlist');
+  assert.deepEqual(res.ideas.slice(0, 2).map((i) => i.title), ['Sketchbook', 'Watercolours']);
+});

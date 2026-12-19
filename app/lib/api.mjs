@@ -7,9 +7,11 @@
 import { draw, addPerson, removePerson, repairAfterRule, DrawError } from './draw.mjs';
 import { newId, newSecret, hashSecret, makeToken, parseToken, secretMatches } from './tokens.mjs';
 import { ConflictError, GoneError } from './store.mjs';
+import { wishlistIdeas } from './ideas.mjs';
 
 const MAX_PEOPLE = 150;
 const MAX_THREAD = 200;
+const MAX_IDEA_RUNS = 8;
 const DAY_MS = 86_400_000;
 const CURRENCIES = ['INR', 'USD', 'EUR', 'GBP'];
 
@@ -122,7 +124,10 @@ const giftView = (gift, arrived) => ({
   arrivedAt: arrived?.at ?? null,
 });
 
-export function createApi(store, { rng = Math.random, now = () => Date.now() } = {}) {
+// Without a real generator, ideas come from the wishlist (used in tests).
+const offlineIdeas = async (input) => ({ source: 'wishlist', ideas: wishlistIdeas(input) });
+
+export function createApi(store, { rng = Math.random, now = () => Date.now(), ideas = offlineIdeas } = {}) {
   async function withRetry(fn, attempts = 3) {
     for (let i = 1; ; i++) {
       try {
@@ -337,6 +342,7 @@ export function createApi(store, { rng = Math.random, now = () => Date.now() } =
           },
           updated: Boolean(changed && me.openedAt && (!me.seenChangeAt || me.seenChangeAt < changed)),
           gift: giftView(sentTo(me, recipient.participantId), arrivedFrom(recipient, me.participantId)),
+          ideas: ideasView(me, recipient.participantId),
         };
       }
     }
@@ -400,6 +406,40 @@ export function createApi(store, { rng = Math.random, now = () => Date.now() } =
       expiresAt: group.expiresAt,
     });
     return { status: 201, body: { ok: true } };
+  }
+
+  // Ideas are kept with the Santa, for the person they drew at the time, so a
+  // changed draw never shows ideas meant for someone else.
+  function ideasView(me, recipientId) {
+    const saved = me.ideas && me.ideas.for === recipientId ? me.ideas : null;
+    return {
+      list: saved?.list ?? [],
+      source: saved?.source ?? null,
+      hint: saved?.hint ?? '',
+      left: Math.max(0, MAX_IDEA_RUNS - (me.ideaRuns || 0)),
+    };
+  }
+
+  // Gift ideas for the person this Santa drew. Each Santa gets a few runs.
+  async function suggestIdeas(req) {
+    const { group, me } = await asParticipant(req);
+    const recipientId = group.status === 'drawn' ? group.assignments[me.participantId] : null;
+    if (!recipientId) throw new HttpError(409, "Names haven't been drawn yet.");
+    if ((me.ideaRuns || 0) >= MAX_IDEA_RUNS) {
+      throw new HttpError(429, `You've used all ${MAX_IDEA_RUNS} rounds of ideas for this exchange.`);
+    }
+    const recipient = await store.getParticipant(group.groupId, recipientId);
+    const hint = text(req.body.hint, { max: 300, label: 'What you know about them' });
+    const result = await ideas({
+      wishlist: recipient?.wishlist || '',
+      city: recipient?.city || '',
+      budget: group.budget,
+      currency: group.currency,
+      hint,
+    });
+    const saved = { for: recipientId, list: result.ideas, source: result.source, hint, at: now() };
+    await store.updateParticipant(me.groupId, me.participantId, { ideas: saved, ideaRuns: (me.ideaRuns || 0) + 1 });
+    return { status: 200, body: ideasView({ ...me, ideas: saved, ideaRuns: (me.ideaRuns || 0) + 1 }, recipientId) };
   }
 
   // The giver says the gift is on its way (or takes that back). Courier and
@@ -637,6 +677,7 @@ export function createApi(store, { rng = Math.random, now = () => Date.now() } =
     ['POST', /^\/api\/me\/messages$/, sendMessage],
     ['PUT', /^\/api\/me\/gift$/, markSent],
     ['PUT', /^\/api\/me\/arrived$/, markArrived],
+    ['POST', /^\/api\/me\/ideas$/, suggestIdeas],
     ['GET', /^\/api\/admin$/, getAdmin],
     ['POST', /^\/api\/admin\/rules$/, addRule],
     ['POST', /^\/api\/admin\/rules\/delete$/, deleteRule],

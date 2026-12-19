@@ -616,6 +616,38 @@ main.wide { max-width: 64rem; }
 .loop-you::before { background: var(--post-bright); }
 .loop-you strong { color: var(--post-bright); }
 
+/* Gift ideas */
+.ideas-form textarea { min-height: 4rem; }
+.ideas-left { margin: 0 0 0 12px; align-self: center; }
+.idea-list { list-style: none; display: grid; gap: 10px; margin: 18px 0 0; padding: 0; counter-reset: idea; }
+.idea-list li {
+  counter-increment: idea;
+  position: relative;
+  padding: 12px 14px 12px 46px;
+  border-radius: 10px;
+  background: var(--field);
+  animation: idea-in .45s ease both;
+}
+.idea-list li:nth-child(2) { animation-delay: .08s; }
+.idea-list li:nth-child(3) { animation-delay: .16s; }
+.idea-list li:nth-child(4) { animation-delay: .24s; }
+.idea-list li:nth-child(5) { animation-delay: .32s; }
+.idea-list li::before {
+  content: counter(idea);
+  position: absolute;
+  left: 14px;
+  top: 12px;
+  font-family: var(--display);
+  font-size: 1.25rem;
+  font-weight: 800;
+  color: var(--brass);
+}
+.idea-head { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 4px 12px; }
+.idea-price { font-weight: 700; color: var(--pine-bright); white-space: nowrap; }
+.idea-list p { margin-top: 4px; color: var(--muted); }
+.idea-source { margin-top: 10px; }
+@keyframes idea-in { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: none; } }
+
 /* Gift tracking */
 .gift-block { margin-top: 18px; }
 .gift-block + .gift-block { margin-top: 22px; padding-top: 18px; border-top: 1px solid var(--rule); }
