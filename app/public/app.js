@@ -1,4 +1,5 @@
-import { drawWrapped, wrappedBlob } from './wrapped.js?v=15';
+import { drawWrapped, wrappedBlob } from './wrapped.js?v=16';
+import { jingle, wireSoundToggle } from './sound.js?v=16';
 // Secret Santa, Sorted: the web app. No framework and no build step.
 // Pages live in the URL hash, so private links never reach server logs:
 //   #/                     start page
@@ -393,6 +394,7 @@ function wireEnvelope(root, onOpen) {
     label.hidden = false;
     envelope.dataset.state = 'open';
     snowBurst(envelope);
+    jingle();
 
     let finished = false;
     const finish = () => {
@@ -1682,3 +1684,5 @@ window.addEventListener('hashchange', () => {
 });
 
 route();
+
+wireSoundToggle(document.getElementById('sound-toggle'));

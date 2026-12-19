@@ -217,6 +217,23 @@ a { color: var(--link); }
   text-decoration: none;
 }
 .brand-mark { width: 28px; height: 28px; color: var(--post-bright); }
+.topbar { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.sound-toggle {
+  display: inline-grid;
+  place-items: center;
+  width: 40px;
+  height: 40px;
+  padding: 0;
+  border: 1px solid var(--rule);
+  border-radius: 50%;
+  background: transparent;
+  color: var(--brass);
+  cursor: pointer;
+}
+.sound-toggle:hover { border-color: var(--ink); }
+.sound-toggle svg { width: 20px; height: 20px; }
+.sound-toggle[aria-pressed='true'] .sound-off-line { display: none; }
+.sound-toggle[aria-pressed='false'] { color: var(--muted); }
 
 main {
   flex: 1;
