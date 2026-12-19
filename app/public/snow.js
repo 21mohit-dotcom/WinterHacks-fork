@@ -402,6 +402,34 @@ function deposit(g, i, amount) {
   add(i + 1, a * 0.25);
 }
 
+// Now and then a small clump slides off the end of a ledge, the wire or a
+// box and falls to whatever is below, so the piles never look frozen.
+function slideOff(geo, dt) {
+  if (Math.random() > 0.05 * dt) return;
+  const candidates = geo.filter((g) => !g.isGround && g.left + g.width > 0 && g.left < W && g.top > 0 && g.top < H);
+  if (!candidates.length) return;
+  const g = candidates[Math.floor(Math.random() * candidates.length)];
+  const [a, b] = g.runs[Math.floor(Math.random() * g.runs.length)];
+  const fromLeft = Math.random() < 0.5;
+  const { h } = g.pile;
+  let taken = 0;
+  for (let k = 0; k < 3; k++) {
+    const i = fromLeft ? a + k : b - k;
+    if (i < a || i > b) break;
+    const part = Math.min(h[i], rand(0.6, 1.4) * (1 - k * 0.3));
+    h[i] -= part;
+    taken += part;
+  }
+  if (taken < 0.6) return;
+  const end = fromLeft ? a : b;
+  const x = fromLeft ? g.left + a * g.cell - 1 : g.left + (b + 1) * g.cell + 1;
+  const y = g.top + baseAt(g, end) - 1;
+  const count = Math.min(5, Math.max(1, Math.round(taken)));
+  for (let k = 0; k < count; k++) {
+    bits.push({ x: x + rand(-1.5, 1.5), y: y - rand(0, 2), vx: (fromLeft ? -1 : 1) * rand(0.2, 0.7), vy: rand(0, 0.4), s: rand(1.5, 2.6) });
+  }
+}
+
 function shed(g, x, y) {
   if (g.pile.spill <= 2.5) return;
   g.pile.spill = 0;
@@ -470,6 +498,8 @@ function makeFlake(anywhere) {
     rot: rand(0, 6.28),
     spin: rand(-0.012, 0.012),
     alpha: rand(0.4, 0.8),
+    // Not every flake sticks: some slip past what they touch and keep falling.
+    sticky: Math.random() < 0.6,
   };
 }
 
@@ -714,7 +744,7 @@ function step(t) {
     f.x += Math.sin(t * 0.001 * f.freq + f.phase) * f.sway * dt;
     f.rot += f.spin * dt;
     const hit = landing(buckets, f.x, y0, f.y);
-    if (hit) {
+    if (hit && (f.sticky || hit.g.isGround)) {
       deposit(hit.g, hit.i, f.crystal ? 1.6 : f.size * 0.6);
       Object.assign(f, makeFlake(false));
     } else if (f.y > H + 20 || f.x < -20 || f.x > W + 20) {
@@ -740,6 +770,7 @@ function step(t) {
   if (bits.length > 500) bits.splice(0, bits.length - 500);
 
   for (const g of geo) settle(g);
+  slideOff(geo, dt);
   lightBoxes(geo);
   draw(geo);
   requestAnimationFrame(step);
