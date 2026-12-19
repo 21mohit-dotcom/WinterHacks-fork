@@ -305,11 +305,37 @@ export function createApi(store, { rng = Math.random, now = () => Date.now(), id
     if (!group.revealedAt || group.status !== 'drawn') return null;
     const nameOf = (id) => people.find((p) => p.participantId === id)?.name || 'Someone who left';
     const santa = participantId ? santaOf(group, participantId) : null;
+    const me = participantId ? people.find((p) => p.participantId === participantId) : null;
+    const guessers = people.filter((p) => p.guess);
     return {
       at: group.revealedAt,
       santa: santa ? nameOf(santa) : null,
       loops: loopsOf(group.assignments, nameOf),
+      guess: me?.guess ? { name: nameOf(me.guess), right: me.guess === santa } : null,
+      guesses: {
+        made: guessers.length,
+        right: guessers.filter((p) => p.guess === santaOf(group, p.participantId)).length,
+      },
     };
+  }
+
+  // Before the reveal, anyone can lock in a guess at who their Santa is.
+  // Nobody else sees it until the Santas are revealed.
+  async function guessRoute(req) {
+    const { group, me } = await asParticipant(req);
+    if (group.status !== 'drawn') throw new HttpError(409, "Names haven't been drawn yet.");
+    if (group.revealedAt) throw new HttpError(409, 'The Santas are already revealed.');
+    const name = text(req.body.name, { max: 40, label: 'Name' });
+    let guess = null;
+    if (name) {
+      const people = await activePeople(group.groupId);
+      const person = people.find((p) => p.name.toLowerCase() === name.toLowerCase());
+      if (!person) throw new HttpError(404, `${name} isn't in this group.`);
+      if (person.participantId === me.participantId) throw new HttpError(400, "You can't be your own Santa.");
+      guess = person.participantId;
+    }
+    await store.updateParticipant(me.groupId, me.participantId, { guess, guessedAt: guess ? now() : null });
+    return { status: 200, body: { ok: true } };
   }
 
   async function getMe(req) {
@@ -360,6 +386,7 @@ export function createApi(store, { rng = Math.random, now = () => Date.now(), id
           opened: Boolean(me.openedAt),
         },
         draw: myDraw,
+        guess: me.guess ? people.find((p) => p.participantId === me.guess)?.name ?? null : null,
         chat,
         incoming,
         reveal: revealFor(group, people, me.participantId),
@@ -678,6 +705,7 @@ export function createApi(store, { rng = Math.random, now = () => Date.now(), id
     ['PUT', /^\/api\/me\/gift$/, markSent],
     ['PUT', /^\/api\/me\/arrived$/, markArrived],
     ['POST', /^\/api\/me\/ideas$/, suggestIdeas],
+    ['PUT', /^\/api\/me\/guess$/, guessRoute],
     ['GET', /^\/api\/admin$/, getAdmin],
     ['POST', /^\/api\/admin\/rules$/, addRule],
     ['POST', /^\/api\/admin\/rules\/delete$/, deleteRule],

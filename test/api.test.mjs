@@ -598,6 +598,49 @@ test('gift ideas are read safely from model output', async () => {
   assert.equal(fallback[1].title, 'Scented candle');
 });
 
+test('people guess their Santa, and the reveal says who got it right', async () => {
+  const { store, call } = setup();
+  const names = ['Asha', 'Kabir', 'Meera', 'Rohan'];
+  const { groupId, adminToken, tokens } = await groupWith(call, names);
+
+  const early = await call('PUT', '/api/me/guess', { token: tokens.Asha, body: { name: 'Kabir' } });
+  assert.equal(early.status, 409);
+  await call('POST', '/api/admin/draw', { token: adminToken });
+
+  const self = await call('PUT', '/api/me/guess', { token: tokens.Asha, body: { name: 'asha' } });
+  assert.equal(self.status, 400);
+  const nobody = await call('PUT', '/api/me/guess', { token: tokens.Asha, body: { name: 'Zed' } });
+  assert.equal(nobody.status, 404);
+
+  // Find Asha's real Santa so one guess is right and one is wrong.
+  const group = await store.getGroup(groupId);
+  const people = await store.listParticipants(groupId);
+  const idOf = (n) => people.find((p) => p.name === n).participantId;
+  const nameOf = (id) => people.find((p) => p.participantId === id).name;
+  const ashaSanta = nameOf(Object.keys(group.assignments).find((g) => group.assignments[g] === idOf('Asha')));
+  const kabirSanta = nameOf(Object.keys(group.assignments).find((g) => group.assignments[g] === idOf('Kabir')));
+  const wrongForKabir = names.find((n) => n !== 'Kabir' && n !== kabirSanta);
+
+  assert.equal((await call('PUT', '/api/me/guess', { token: tokens.Asha, body: { name: ashaSanta } })).status, 200);
+  assert.equal((await call('PUT', '/api/me/guess', { token: tokens.Kabir, body: { name: wrongForKabir } })).status, 200);
+
+  const before = await call('GET', '/api/me', { token: tokens.Asha });
+  assert.equal(before.body.guess, ashaSanta);
+  assert.equal(before.body.reveal, null);
+
+  await call('POST', '/api/admin/reveal', { token: adminToken });
+  const asha = await call('GET', '/api/me', { token: tokens.Asha });
+  assert.deepEqual(asha.body.reveal.guess, { name: ashaSanta, right: true });
+  assert.deepEqual(asha.body.reveal.guesses, { made: 2, right: 1 });
+  const kabir = await call('GET', '/api/me', { token: tokens.Kabir });
+  assert.equal(kabir.body.reveal.guess.right, false);
+  const admin = await call('GET', '/api/admin', { token: adminToken });
+  assert.deepEqual(admin.body.reveal.guesses, { made: 2, right: 1 });
+
+  const late = await call('PUT', '/api/me/guess', { token: tokens.Meera, body: { name: 'Asha' } });
+  assert.equal(late.status, 409);
+});
+
 test('wishlist ideas keep one line per item', async () => {
   const { createIdeas } = await import('../app/lib/ideas.mjs');
   const suggest = createIdeas({ modelId: '' });

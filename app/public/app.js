@@ -689,9 +689,69 @@ function revealHtml(reveal, myName) {
     <section class="panel reveal" aria-labelledby="reveal-title">
       <h2 id="reveal-title">Your Santa was</h2>
       <p class="reveal-name">${esc(reveal.santa || 'someone who has since left')}</p>
+      ${
+        reveal.guess
+          ? `<p class="guess-result ${reveal.guess.right ? 'guess-right' : ''}">${
+              reveal.guess.right ? `You guessed ${esc(reveal.guess.name)}. Spot on!` : `You guessed ${esc(reveal.guess.name)}. Not this time.`
+            }</p>`
+          : ''
+      }
+      ${guessTallyHtml(reveal.guesses)}
       <h3>Who gave to whom</h3>
       ${loopsHtml(reveal.loops, myName)}
     </section>`;
+}
+
+function guessTallyHtml(g) {
+  if (!g || !g.made) return '';
+  return `<p class="hint guess-tally">${g.right} of ${g.made} ${g.made === 1 ? 'person' : 'people'} who guessed got their Santa right.</p>`;
+}
+
+// ---- Guess your Santa ------------------------------------------------------------
+
+function guessHtml(data) {
+  const others = data.people.filter((n) => n !== data.me.name);
+  return `
+    <section class="panel guess" aria-labelledby="guess-title">
+      <h2 id="guess-title">Guess your Santa</h2>
+      <p class="panel-intro">Think you know who drew you? Lock in a guess. Nobody sees it until the Santas are revealed, and then everyone finds out who got it right.</p>
+      ${data.guess ? `<p class="guess-locked">Your guess: <strong>${esc(data.guess)}</strong></p>` : ''}
+      <form class="guess-form" novalidate>
+        <div class="field">
+          <label for="gs-name">${data.guess ? 'Change your guess' : 'My Santa is…'}</label>
+          <select id="gs-name" name="name">
+            <option value="">Choose someone</option>
+            ${others.map((n) => `<option ${n === data.guess ? 'selected' : ''}>${esc(n)}</option>`).join('')}
+          </select>
+        </div>
+        <p class="form-error" role="alert"></p>
+        <div class="btn-row"><button class="btn" type="submit">${data.guess ? 'Change my guess' : 'Lock in my guess'}</button></div>
+      </form>
+    </section>`;
+}
+
+function wireGuess(root, token, after) {
+  const form = root.querySelector('.guess-form');
+  if (!form) return;
+  form.addEventListener('submit', async (event) => {
+    event.preventDefault();
+    const error = form.querySelector('.form-error');
+    error.textContent = '';
+    const name = String(new FormData(form).get('name') || '');
+    if (!name) {
+      error.textContent = 'Choose who you think drew you.';
+      return;
+    }
+    await busy(form.querySelector('[type=submit]'), 'Saving…', async () => {
+      try {
+        await api('/me/guess', { method: 'PUT', token, body: { name } });
+        toast(`Guess locked in: ${name}.`);
+        after(name);
+      } catch (err) {
+        error.textContent = err.message;
+      }
+    });
+  });
 }
 
 // ---- Gift ideas ----------------------------------------------------------------
@@ -1028,6 +1088,8 @@ async function renderMe(token, { quiet = false } = {}) {
 
     <div id="chat-slot">${data.draw ? chatHtml(data, !me.opened || data.draw.updated) : ''}</div>
 
+    <div id="guess-slot"></div>
+
     <section class="panel">
       <h2>Your wishlist</h2>
       <p class="panel-intro">Only the person who draws you sees this. Change it any time.</p>
@@ -1149,6 +1211,16 @@ async function renderMe(token, { quiet = false } = {}) {
   // that changed are redrawn, so a half-typed wishlist or message survives.
   let current = data;
   mountIdeas(data);
+  const guessSlot = app.querySelector('#guess-slot');
+  const mountGuess = (d) => {
+    const show = d.group.status === 'drawn' && !d.reveal && d.people.length > 2;
+    guessSlot.innerHTML = show ? guessHtml(d) : '';
+    wireGuess(guessSlot, token, (name) => {
+      current = { ...current, guess: name };
+      mountGuess(current);
+    });
+  };
+  mountGuess(data);
   async function poll() {
     let fresh;
     try {
@@ -1176,6 +1248,7 @@ async function renderMe(token, { quiet = false } = {}) {
         chatSlot.innerHTML = '';
         giftSlot.innerHTML = '';
         ideasSlot.innerHTML = '';
+        guessSlot.innerHTML = '';
       }
       return;
     }
@@ -1189,6 +1262,7 @@ async function renderMe(token, { quiet = false } = {}) {
       mountChat(fresh);
       mountGift(fresh);
       mountIdeas(fresh);
+      mountGuess(fresh);
       toast(before.draw ? 'Your draw changed. Open your envelope again.' : 'Names are drawn. Your envelope is here.');
       return;
     }
@@ -1355,6 +1429,7 @@ async function renderAdmin(token, { quiet = false } = {}) {
           ? `<h2>Santas revealed</h2>
              <p class="panel-intro">Everyone can now see who drew them. The group is closed, so nothing about the draw can change.</p>
              ${group.gifts ? `<p class="gift-totals">${group.gifts.sent} of ${people.length} ${people.length === 1 ? 'gift' : 'gifts'} sent, ${group.gifts.arrived} arrived.</p>` : ''}
+             ${guessTallyHtml(data.reveal.guesses)}
              <h3 class="loop-title">Who gave to whom</h3>
              ${loopsHtml(data.reveal.loops)}`
           : drawn
