@@ -388,3 +388,97 @@ test('a changed draw starts a fresh conversation', async () => {
   }
   assert.fail('redraw never changed the recipient');
 });
+
+// ---- Gift tracking ---------------------------------------------------------------
+
+test('a Santa marks the gift sent, the person drawn sees it and marks it arrived', async () => {
+  const { call } = setup();
+  const { adminToken, tokens } = await groupWith(call, ['Asha', 'Kabir', 'Meera', 'Rohan']);
+  await call('POST', '/api/admin/draw', { token: adminToken });
+  const drew = await drawMap(call, tokens);
+  const giftee = drew.Asha;
+
+  const fresh = await call('GET', '/api/me', { token: tokens[giftee] });
+  assert.equal(fresh.body.incoming.sent, false);
+
+  const sent = await call('PUT', '/api/me/gift', {
+    token: tokens.Asha,
+    body: { courier: 'Delhivery', tracking: 'DL123456' },
+  });
+  assert.equal(sent.status, 200, JSON.stringify(sent.body));
+
+  const theirs = (await call('GET', '/api/me', { token: tokens[giftee] })).body;
+  assert.equal(theirs.incoming.sent, true);
+  assert.equal(theirs.incoming.courier, 'Delhivery');
+  assert.equal(theirs.incoming.tracking, 'DL123456');
+  assert.ok(!JSON.stringify(theirs.incoming).includes('Asha'));
+
+  const arrived = await call('PUT', '/api/me/arrived', { token: tokens[giftee], body: {} });
+  assert.equal(arrived.status, 200);
+  const mine = (await call('GET', '/api/me', { token: tokens.Asha })).body;
+  assert.equal(mine.draw.gift.sent, true);
+  assert.equal(mine.draw.gift.arrived, true);
+
+  // Nobody else's page changes.
+  for (const name of Object.keys(tokens).filter((n) => n !== 'Asha' && n !== giftee)) {
+    const other = (await call('GET', '/api/me', { token: tokens[name] })).body;
+    assert.equal(other.draw.gift.sent, false);
+    assert.ok(!JSON.stringify(other).includes('DL123456'));
+  }
+
+  // Both can take it back.
+  await call('PUT', '/api/me/arrived', { token: tokens[giftee], body: { arrived: false } });
+  await call('PUT', '/api/me/gift', { token: tokens.Asha, body: { sent: false } });
+  const undone = (await call('GET', '/api/me', { token: tokens[giftee] })).body;
+  assert.equal(undone.incoming.sent, false);
+  assert.equal(undone.incoming.arrived, false);
+});
+
+test('the organizer sees gift totals, never who sent', async () => {
+  const { call } = setup();
+  const { adminToken, tokens } = await groupWith(call, ['A', 'B', 'C', 'D']);
+  const before = await call('GET', '/api/admin', { token: adminToken });
+  assert.equal(before.body.group.gifts, null);
+
+  await call('POST', '/api/admin/draw', { token: adminToken });
+  await call('PUT', '/api/me/gift', { token: tokens.A, body: { tracking: 'SECRET-TRACK' } });
+  await call('PUT', '/api/me/gift', { token: tokens.B, body: {} });
+  await call('PUT', '/api/me/arrived', { token: tokens.C, body: {} });
+
+  const admin = (await call('GET', '/api/admin', { token: adminToken })).body;
+  assert.deepEqual(admin.group.gifts, { sent: 2, arrived: 1 });
+  const json = JSON.stringify(admin);
+  assert.ok(!json.includes('SECRET-TRACK'));
+  assert.ok(!json.includes('"gift"'));
+  for (const p of admin.people) assert.deepEqual(Object.keys(p).sort(), ['city', 'hasWishlist', 'id', 'name', 'opened']);
+});
+
+test('gift tracking needs a draw and checks its fields', async () => {
+  const { call } = setup();
+  const { adminToken, tokens } = await groupWith(call, ['A', 'B', 'C']);
+  assert.equal((await call('PUT', '/api/me/gift', { token: tokens.A, body: {} })).status, 409);
+  assert.equal((await call('PUT', '/api/me/arrived', { token: tokens.A, body: {} })).status, 409);
+  await call('POST', '/api/admin/draw', { token: adminToken });
+  const long = await call('PUT', '/api/me/gift', { token: tokens.A, body: { tracking: 'x'.repeat(61) } });
+  assert.equal(long.status, 400);
+  const wrongType = await call('PUT', '/api/me/gift', { token: tokens.A, body: { courier: 42 } });
+  assert.equal(wrongType.status, 400);
+});
+
+test('a changed draw resets "sent" for the new pair', async () => {
+  const { call } = setup();
+  const { adminToken, tokens } = await groupWith(call, ['A', 'B', 'C', 'D', 'E']);
+  await call('POST', '/api/admin/draw', { token: adminToken });
+  await call('PUT', '/api/me/gift', { token: tokens.A, body: {} });
+  const first = (await call('GET', '/api/me', { token: tokens.A })).body;
+  assert.equal(first.draw.gift.sent, true);
+  for (let i = 0; i < 30; i++) {
+    await call('POST', '/api/admin/draw', { token: adminToken, body: { redraw: true } });
+    const after = (await call('GET', '/api/me', { token: tokens.A })).body;
+    if (after.draw.recipient.name !== first.draw.recipient.name) {
+      assert.equal(after.draw.gift.sent, false);
+      return;
+    }
+  }
+  assert.fail('redraw never changed the recipient');
+});

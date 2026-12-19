@@ -85,6 +85,21 @@ const threadFor = (messages, myRole) =>
     .sort((a, b) => a.at - b.at)
     .map((m) => ({ mine: m.from === myRole, text: m.text, at: m.at }));
 
+// Gift tracking. The giver's record says who they sent to, and the
+// receiver's record says whose gift arrived, so a changed draw quietly
+// resets both instead of carrying a stale "sent" to the wrong person.
+const sentTo = (person, recipientId) => (person?.gift && person.gift.to === recipientId ? person.gift : null);
+const arrivedFrom = (person, santaId) =>
+  person?.arrived && santaId && person.arrived.from === santaId ? person.arrived : null;
+const giftView = (gift, arrived) => ({
+  sent: Boolean(gift),
+  sentAt: gift?.sentAt ?? null,
+  courier: gift?.courier ?? '',
+  tracking: gift?.tracking ?? '',
+  arrived: Boolean(arrived),
+  arrivedAt: arrived?.at ?? null,
+});
+
 export function createApi(store, { rng = Math.random, now = () => Date.now() } = {}) {
   async function withRetry(fn, attempts = 3) {
     for (let i = 1; ; i++) {
@@ -263,6 +278,7 @@ export function createApi(store, { rng = Math.random, now = () => Date.now() } =
 
     let myDraw = null;
     let chat = null;
+    let incoming = null;
     if (group.status === 'drawn') {
       const recipient = people.find((p) => p.participantId === group.assignments[me.participantId]);
       const santaId = santaOf(group, me.participantId);
@@ -271,6 +287,10 @@ export function createApi(store, { rng = Math.random, now = () => Date.now() } =
         santaId ? store.listMessages(group.groupId, santaId, me.participantId) : [],
       ]);
       chat = { withRecipient: threadFor(asSanta, 'santa'), withSanta: threadFor(withMySanta, 'recipient') };
+      if (santaId) {
+        const santa = people.find((p) => p.participantId === santaId);
+        incoming = giftView(sentTo(santa, me.participantId), arrivedFrom(me, santaId));
+      }
       if (recipient) {
         const changed = group.changedAt?.[me.participantId];
         myDraw = {
@@ -281,6 +301,7 @@ export function createApi(store, { rng = Math.random, now = () => Date.now() } =
             notes: recipient.notes,
           },
           updated: Boolean(changed && me.openedAt && (!me.seenChangeAt || me.seenChangeAt < changed)),
+          gift: giftView(sentTo(me, recipient.participantId), arrivedFrom(recipient, me.participantId)),
         };
       }
     }
@@ -299,6 +320,7 @@ export function createApi(store, { rng = Math.random, now = () => Date.now() } =
         },
         draw: myDraw,
         chat,
+        incoming,
       },
     };
   }
@@ -344,6 +366,35 @@ export function createApi(store, { rng = Math.random, now = () => Date.now() } =
     return { status: 201, body: { ok: true } };
   }
 
+  // The giver says the gift is on its way (or takes that back). Courier and
+  // tracking number are optional and only shown to the person they drew.
+  async function markSent(req) {
+    const { group, me } = await asParticipant(req);
+    const recipient = group.status === 'drawn' ? group.assignments[me.participantId] : null;
+    if (!recipient) throw new HttpError(409, "Names haven't been drawn yet.");
+    const gift =
+      req.body.sent === false
+        ? null
+        : {
+            to: recipient,
+            sentAt: now(),
+            courier: text(req.body.courier, { max: 40, label: 'Courier' }),
+            tracking: text(req.body.tracking, { max: 60, label: 'Tracking number' }),
+          };
+    await store.updateParticipant(me.groupId, me.participantId, { gift });
+    return { status: 200, body: { ok: true } };
+  }
+
+  // The person who was drawn says their gift arrived, which their Santa sees.
+  async function markArrived(req) {
+    const { group, me } = await asParticipant(req);
+    const santa = group.status === 'drawn' ? santaOf(group, me.participantId) : null;
+    if (!santa) throw new HttpError(409, "Names haven't been drawn yet.");
+    const arrived = req.body.arrived === false ? null : { from: santa, at: now() };
+    await store.updateParticipant(me.groupId, me.participantId, { arrived });
+    return { status: 200, body: { ok: true } };
+  }
+
   async function updateMe(req) {
     const { me } = await asParticipant(req);
     const { body } = req;
@@ -367,6 +418,19 @@ export function createApi(store, { rng = Math.random, now = () => Date.now() } =
   async function getAdmin(req) {
     const group = await asAdmin(req);
     const people = await activePeople(group.groupId);
+
+    // Totals only. If the organizer also plays and could see which people
+    // had sent, matching that against their own "your Santa sent it" would
+    // tell them who their Santa is.
+    let gifts = null;
+    if (group.status === 'drawn') {
+      const santaFor = Object.fromEntries(Object.entries(group.assignments).map(([g, r]) => [r, g]));
+      gifts = {
+        sent: people.filter((p) => sentTo(p, group.assignments[p.participantId])).length,
+        arrived: people.filter((p) => arrivedFrom(p, santaFor[p.participantId])).length,
+      };
+    }
+
     return {
       status: 200,
       body: {
@@ -376,6 +440,7 @@ export function createApi(store, { rng = Math.random, now = () => Date.now() } =
           joinCode: group.joinCode,
           drawnAt: group.drawnAt,
           shape: group.shape,
+          gifts,
         },
         people: people.map((p) => ({
           id: p.participantId,
@@ -516,6 +581,8 @@ export function createApi(store, { rng = Math.random, now = () => Date.now() } =
     ['PUT', /^\/api\/me$/, updateMe],
     ['POST', /^\/api\/me\/opened$/, markOpened],
     ['POST', /^\/api\/me\/messages$/, sendMessage],
+    ['PUT', /^\/api\/me\/gift$/, markSent],
+    ['PUT', /^\/api\/me\/arrived$/, markArrived],
     ['GET', /^\/api\/admin$/, getAdmin],
     ['POST', /^\/api\/admin\/rules$/, addRule],
     ['POST', /^\/api\/admin\/rules\/delete$/, deleteRule],

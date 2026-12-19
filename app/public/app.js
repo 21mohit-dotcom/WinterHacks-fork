@@ -569,6 +569,128 @@ function drawAreaHtml({ group, me, draw, people }) {
     ${hint ? `<p class="ship-hint" ${sealed ? 'hidden' : ''}>${esc(hint)}</p>` : ''}`;
 }
 
+// ---- Gift tracking -----------------------------------------------------------
+
+const dayOf = (ms) => longDay(new Date(ms));
+
+function outgoingHtml(data) {
+  const name = data.draw.recipient.name;
+  const gift = data.draw.gift;
+  if (gift.sent) {
+    const via = gift.courier ? ` with ${esc(gift.courier)}` : '';
+    return `
+      <p class="gift-status"><strong>Sent${via} on ${esc(dayOf(gift.sentAt))}.</strong></p>
+      <p class="${gift.arrived ? 'gift-arrived' : 'gift-waiting'}">${
+        gift.arrived ? `${esc(name)} says it arrived.` : `${esc(name)} hasn't marked it as arrived yet.`
+      }</p>
+      <div class="btn-row"><button type="button" class="link-btn" data-gift="unsend">I haven't sent it yet</button></div>`;
+  }
+  return `
+    <p class="panel-intro">When it's on its way, mark it sent so ${esc(name)} knows to look out for it.</p>
+    <form class="gift-form" novalidate>
+      <div class="field-pair">
+        <div class="field">
+          <label for="g-courier">Courier</label>
+          <input id="g-courier" name="courier" type="text" maxlength="40" placeholder="Optional">
+        </div>
+        <div class="field">
+          <label for="g-tracking">Tracking number</label>
+          <input id="g-tracking" name="tracking" type="text" maxlength="60" placeholder="Optional" aria-describedby="g-tracking-hint">
+        </div>
+      </div>
+      <p class="hint" id="g-tracking-hint">${esc(name)} sees both. Tracking pages can show the city a parcel came from, so leave the number out if that would give you away.</p>
+      <p class="form-error" role="alert"></p>
+      <div class="btn-row"><button class="btn btn-primary" type="submit">Mark as sent</button></div>
+    </form>`;
+}
+
+function incomingHtml(gift) {
+  if (gift.arrived) {
+    return `
+      <p class="gift-arrived">You marked it as arrived on ${esc(dayOf(gift.arrivedAt))}. Your Santa can see that.</p>
+      <div class="btn-row"><button type="button" class="link-btn" data-gift="unarrive">It hasn't arrived</button></div>`;
+  }
+  if (gift.sent) {
+    const via = gift.courier ? ` with ${esc(gift.courier)}` : '';
+    return `
+      <p class="gift-status"><strong>Your Santa sent it${via} on ${esc(dayOf(gift.sentAt))}.</strong></p>
+      ${
+        gift.tracking
+          ? `<div class="copy-row">
+               <input type="text" readonly value="${esc(gift.tracking)}" aria-label="Tracking number">
+               <button type="button" class="btn" data-copy="${esc(gift.tracking)}" data-copy-msg="Tracking number copied.">Copy</button>
+             </div>`
+          : ''
+      }
+      <div class="btn-row"><button type="button" class="btn btn-primary" data-gift="arrive">It arrived</button></div>`;
+  }
+  return `
+    <p class="gift-waiting">Your Santa hasn't marked your gift as sent yet. If it turns up anyway, let them know.</p>
+    <div class="btn-row"><button type="button" class="btn" data-gift="arrive">It arrived</button></div>`;
+}
+
+function giftHtml(data, sealed) {
+  return `
+    <section class="panel gifts" aria-labelledby="gifts-title">
+      <h2 id="gifts-title">Gifts</h2>
+      <div class="gift-block" data-needs-open ${sealed ? 'hidden' : ''}>
+        <h3>Your gift for ${esc(data.draw.recipient.name)}</h3>
+        <div data-gift-out>${outgoingHtml(data)}</div>
+      </div>
+      ${
+        data.incoming
+          ? `<div class="gift-block">
+               <h3>Your gift</h3>
+               <div data-gift-in>${incomingHtml(data.incoming)}</div>
+             </div>`
+          : ''
+      }
+    </section>`;
+}
+
+function wireGift(root, token, afterChange) {
+  const send = async (button, path, body, label, message) => {
+    await busy(button, label, async () => {
+      try {
+        await api(path, { method: 'PUT', token, body });
+        toast(message);
+        await afterChange();
+      } catch (err) {
+        toast(err.message);
+      }
+    });
+  };
+  root.querySelector('.gift-form')?.addEventListener('submit', async (event) => {
+    event.preventDefault();
+    const form = event.currentTarget;
+    const values = new FormData(form);
+    const error = form.querySelector('.form-error');
+    error.textContent = '';
+    await busy(form.querySelector('[type=submit]'), 'Saving…', async () => {
+      try {
+        await api('/me/gift', {
+          method: 'PUT',
+          token,
+          body: { courier: String(values.get('courier') || ''), tracking: String(values.get('tracking') || '') },
+        });
+        document.activeElement?.blur();
+        toast('Marked as sent.');
+        await afterChange();
+      } catch (err) {
+        error.textContent = err.message;
+      }
+    });
+  });
+  root.querySelectorAll('[data-gift]').forEach((button) => {
+    button.addEventListener('click', () => {
+      const action = button.dataset.gift;
+      if (action === 'unsend') send(button, '/me/gift', { sent: false }, 'Saving…', 'Marked as not sent.');
+      if (action === 'arrive') send(button, '/me/arrived', {}, 'Saving…', 'Marked as arrived. Your Santa will see it.');
+      if (action === 'unarrive') send(button, '/me/arrived', { arrived: false }, 'Saving…', 'Marked as not arrived.');
+    });
+  });
+}
+
 // ---- Anonymous questions -----------------------------------------------------
 
 const SUGGESTED_QUESTIONS = [
@@ -702,6 +824,8 @@ async function renderMe(token, { quiet = false } = {}) {
 
     <section class="draw-area" aria-label="Your draw">${drawAreaHtml(data)}</section>
 
+    <div id="gift-slot">${data.draw ? giftHtml(data, !me.opened || data.draw.updated) : ''}</div>
+
     <div id="chat-slot">${data.draw ? chatHtml(data, !me.opened || data.draw.updated) : ''}</div>
 
     <section class="panel">
@@ -743,11 +867,12 @@ async function renderMe(token, { quiet = false } = {}) {
 
   const area = app.querySelector('.draw-area');
   const chatSlot = app.querySelector('#chat-slot');
+  const giftSlot = app.querySelector('#gift-slot');
   const wireArea = () =>
     wireEnvelope(area, async () => {
       area.querySelector('.ship-hint')?.removeAttribute('hidden');
       area.querySelector('.banner')?.remove();
-      chatSlot.querySelector('[data-needs-open]')?.removeAttribute('hidden');
+      app.querySelectorAll('[data-needs-open]').forEach((el) => el.removeAttribute('hidden'));
       try {
         await api('/me/opened', { method: 'POST', token });
       } catch {
@@ -777,6 +902,25 @@ async function renderMe(token, { quiet = false } = {}) {
     chatSlot.innerHTML = d.draw ? chatHtml(d, !d.me.opened || d.draw.updated) : '';
     wireChat(chatSlot, token, poll);
   };
+  const mountGift = (d) => {
+    giftSlot.innerHTML = d.draw ? giftHtml(d, !d.me.opened || d.draw.updated) : '';
+    wireGift(giftSlot, token, poll);
+    wireCopy(giftSlot);
+    rendered = { out: JSON.stringify(d.draw?.gift), in: JSON.stringify(d.incoming) };
+  };
+  // Redraw one half of the Gifts panel when it changed, unless someone is
+  // typing in it (it catches up on the next check).
+  let rendered = { out: JSON.stringify(data.draw?.gift), in: JSON.stringify(data.incoming) };
+  const refreshGiftPart = (key, selector, state, html) => {
+    const box = giftSlot.querySelector(selector);
+    const json = JSON.stringify(state);
+    if (!box || rendered[key] === json) return;
+    if (box.contains(document.activeElement) && document.activeElement.matches('input:not([readonly]), textarea')) return;
+    box.innerHTML = html;
+    wireGift(box, token, poll);
+    wireCopy(box);
+    rendered[key] = json;
+  };
 
   // Check every few seconds: swap in the envelope when names are drawn (or
   // the draw changes), and pick up new questions and replies. Only the parts
@@ -801,6 +945,7 @@ async function renderMe(token, { quiet = false } = {}) {
       if (before.draw || fresh.people.length !== before.people.length) {
         area.innerHTML = drawAreaHtml(fresh);
         chatSlot.innerHTML = '';
+        giftSlot.innerHTML = '';
       }
       return;
     }
@@ -812,6 +957,7 @@ async function renderMe(token, { quiet = false } = {}) {
       area.innerHTML = drawAreaHtml(fresh);
       wireArea();
       mountChat(fresh);
+      mountGift(fresh);
       toast(before.draw ? 'Your draw changed. Open your envelope again.' : 'Names are drawn. Your envelope is here.');
       return;
     }
@@ -829,9 +975,15 @@ async function renderMe(token, { quiet = false } = {}) {
     if (santaBox && JSON.stringify(before.chat.withSanta) !== JSON.stringify(fresh.chat.withSanta)) {
       santaBox.innerHTML = santaThread(fresh);
     }
+
+    if (fresh.incoming?.sent && !before.incoming?.sent) toast('Your Santa sent your gift.');
+    if (fresh.draw.gift.arrived && !before.draw.gift.arrived) toast(`${fresh.draw.recipient.name} says your gift arrived.`);
+    refreshGiftPart('out', '[data-gift-out]', fresh.draw.gift, outgoingHtml(fresh));
+    refreshGiftPart('in', '[data-gift-in]', fresh.incoming, fresh.incoming ? incomingHtml(fresh.incoming) : '');
   }
 
   wireChat(chatSlot, token, poll);
+  wireGift(giftSlot, token, poll);
   startPolling(poll);
 }
 
@@ -969,6 +1121,13 @@ async function renderAdmin(token, { quiet = false } = {}) {
           ? `<h2>Names are drawn</h2>
              <p class="panel-intro">${opened} of ${people.length} ${people.length === 1 ? 'person has' : 'people have'} opened their envelope.</p>
              <progress max="${Math.max(people.length, 1)}" value="${opened}" aria-label="Envelopes opened">${opened} of ${people.length}</progress>
+             ${
+               group.gifts
+                 ? `<p class="gift-totals">${group.gifts.sent} of ${people.length} ${people.length === 1 ? 'gift' : 'gifts'} sent, ${group.gifts.arrived} arrived.</p>
+                    <progress max="${Math.max(people.length, 1)}" value="${group.gifts.sent}" aria-label="Gifts sent">${group.gifts.sent} of ${people.length}</progress>
+                    <p class="hint">You see totals only, so you can nudge the group without learning who's buying for whom.</p>`
+                 : ''
+             }
              <p class="hint">Late joiners are slotted in by changing just one person's envelope. If someone drops out, remove them above: at most two envelopes change, and nobody is told whose.</p>
              <div class="btn-row"><button type="button" class="btn btn-quiet" id="redraw">Redraw everyone</button></div>`
           : `<h2>Draw names</h2>
@@ -1094,7 +1253,7 @@ async function renderAdmin(token, { quiet = false } = {}) {
   });
 
   // Keep the list fresh as friends join and open envelopes.
-  const signature = (d) => JSON.stringify([d.people, d.rules, d.group.status]);
+  const signature = (d) => JSON.stringify([d.people, d.rules, d.group.status, d.group.gifts]);
   startPolling(async () => {
     try {
       const fresh = await api('/admin', { token });
