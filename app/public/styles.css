@@ -1,20 +1,34 @@
 /* Secret Santa, Sorted
    Idea: friends in different cities post each other gifts, so the app looks
-   like airmail. Quiet paper and ink everywhere, and one loud thing: the
-   striped airmail envelope each person tears open to see their draw. */
+   like airmail. It's a winter night: dark blue sky, snow settling on the
+   boxes, and one bright thing, the striped airmail envelope each person
+   tears open to see their draw. The pointer carries a soft light. */
 
 :root {
-  --night: #14213d;      /* ink: text, outlines */
-  --snow: #eef3f8;       /* page */
-  --paper: #ffffff;      /* panels, the label inside the envelope */
-  --airmail: #dce7f3;    /* envelope paper */
+  color-scheme: dark;
+
+  /* The night page */
+  --sky: #0b1630;        /* page */
+  --surface: #12234a;    /* panels */
+  --surface-2: #1a2f5c;  /* pills, callouts, quiet fills */
+  --field: #0e1c3c;      /* inputs */
+  --ink: #e9f1fb;        /* text on the night page */
+  --muted: #a9bad6;
+  --rule: #2b4272;
+  --link: #ff9aa8;
+  --error: #ff9aa8;
+  --pine-bright: #5fd0a8;
+
+  /* The airmail envelope keeps its daylight colours */
+  --night: #14213d;
+  --snow: #eef3f8;
+  --paper: #ffffff;
+  --airmail: #dce7f3;
   --post: #c8102e;       /* postbox red: main actions, postmarks */
   --post-deep: #a00d25;
-  --pine: #1e5e4e;       /* done states */
-  --pine-soft: #e1efea;
+  --post-bright: #ff5a6e;
+  --pine: #1e5e4e;
   --brass: #f2b630;      /* stamp, focus ring */
-  --rule: #c7d2e0;
-  --muted: #4b5a75;
 
   --display: 'Big Shoulders Display', 'Arial Narrow', 'Roboto Condensed', sans-serif;
   --body: 'Atkinson Hyperlegible', 'Segoe UI', system-ui, -apple-system, sans-serif;
@@ -42,17 +56,42 @@ body {
   font-family: var(--body);
   font-size: 1.0625rem;
   line-height: 1.55;
-  color: var(--night);
-  background: var(--snow);
+  color: var(--ink);
+  background: radial-gradient(120% 70% at 50% 0%, #142a57 0%, var(--sky) 60%) fixed, var(--sky);
 }
 
 /* A thin airmail edge across the top of every page. */
 body::before {
   content: '';
+  position: relative;
+  z-index: 1;
   display: block;
   height: 6px;
   background: var(--stripe);
 }
+
+/* Snow and the pointer's light live behind everything (see snow.js). */
+.snow,
+.glow {
+  position: fixed;
+  z-index: 0;
+  pointer-events: none;
+}
+.snow { inset: 0; width: 100%; height: 100%; }
+.glow {
+  top: 0;
+  left: 0;
+  width: 760px;
+  height: 760px;
+  margin: -380px 0 0 -380px;
+  border-radius: 50%;
+  background: radial-gradient(circle, rgba(126, 172, 255, 0.2) 0%, rgba(126, 172, 255, 0.07) 32%, transparent 62%);
+  opacity: 0;
+  transition: opacity 0.35s ease;
+  will-change: transform;
+}
+.glow.on { opacity: 1; }
+.topbar, main, .footer { position: relative; z-index: 1; }
 
 h1, h2 {
   margin: 0;
@@ -63,7 +102,7 @@ h1, h2 {
 h1 { font-size: clamp(2.6rem, 7vw, 3.75rem); font-weight: 900; }
 h2 { font-size: 1.875rem; font-weight: 800; }
 p { margin: 0; }
-a { color: var(--post-deep); }
+a { color: var(--link); }
 
 :focus-visible {
   outline: 3px solid var(--brass);
@@ -94,10 +133,10 @@ a { color: var(--post-deep); }
   font-family: var(--display);
   font-size: 1.5rem;
   font-weight: 800;
-  color: var(--night);
+  color: var(--ink);
   text-decoration: none;
 }
-.brand-mark { width: 28px; height: 28px; color: var(--post); }
+.brand-mark { width: 28px; height: 28px; color: var(--post-bright); }
 
 main {
   flex: 1;
@@ -165,7 +204,7 @@ main.wide { max-width: 64rem; }
 .steps li {
   counter-increment: step;
   padding-top: 12px;
-  border-top: 3px solid var(--night);
+  border-top: 3px solid var(--ink);
 }
 .steps li::before {
   content: counter(step);
@@ -175,7 +214,7 @@ main.wide { max-width: 64rem; }
   font-size: 2.75rem;
   font-weight: 900;
   line-height: 1;
-  color: var(--post);
+  color: var(--post-bright);
 }
 .steps li strong { display: block; }
 .steps li p { margin-top: 4px; color: var(--muted); }
@@ -207,12 +246,19 @@ main.wide { max-width: 64rem; }
 
 /* ---- The envelope ----------------------------------------------------- */
 
+/* Inside the envelope it's daylight: dark ink on paper. */
 .envelope {
+  --ink: var(--night);
+  --muted: #4b5a75;
+  --rule: #c7d2e0;
+  --surface: var(--paper);
+  --link: var(--post-deep);
   position: relative;
   padding: 10px;
   border-radius: 8px;
   background: var(--stripe);
-  box-shadow: 0 14px 30px rgba(20, 33, 61, 0.16);
+  color: var(--ink);
+  box-shadow: 0 18px 50px rgba(0, 0, 0, 0.45), 0 0 60px rgba(126, 172, 255, 0.12);
 }
 .envelope-inner {
   position: relative;
@@ -340,14 +386,14 @@ main.wide { max-width: 64rem; }
 .ship-hint {
   margin-top: 16px;
   padding-left: 16px;
-  border-left: 4px solid var(--pine);
+  border-left: 4px solid var(--pine-bright);
 }
 .banner {
   margin-bottom: 16px;
   padding: 14px 16px;
   border-left: 4px solid var(--brass);
   border-radius: 4px;
-  background: #fff4d6;
+  background: rgba(242, 182, 48, 0.14);
 }
 
 /* ---- Pages ------------------------------------------------------------ */
@@ -371,12 +417,15 @@ main.wide { max-width: 64rem; }
   line-height: 1.1;
 }
 
+/* --px/--py come from snow.js: the box under the pointer catches its light. */
 .panel {
   margin-top: 24px;
   padding: 24px;
   border: 1px solid var(--rule);
   border-radius: 8px;
-  background: var(--paper);
+  background:
+    radial-gradient(420px circle at var(--px, -600px) var(--py, -600px), rgba(150, 190, 255, 0.1), transparent 60%),
+    var(--surface);
 }
 .panel-intro { margin-top: 8px; color: var(--muted); }
 .count {
@@ -391,9 +440,11 @@ main.wide { max-width: 64rem; }
 .callout {
   margin-top: 24px;
   padding: 20px 22px;
+  border: 1px solid rgba(242, 182, 48, 0.45);
+  border-left: 5px solid var(--brass);
   border-radius: 8px;
-  background: var(--night);
-  color: var(--snow);
+  background: var(--surface-2);
+  color: var(--ink);
 }
 .callout h2 { font-size: 1.625rem; }
 .callout p { margin-top: 6px; color: #c9d5e6; }
@@ -421,11 +472,11 @@ main.wide { max-width: 64rem; }
 .pill {
   padding: 2px 10px;
   border-radius: 999px;
-  background: var(--snow);
+  background: var(--surface-2);
   font-size: 0.8125rem;
   color: var(--muted);
 }
-.pill-done { background: var(--pine-soft); color: var(--pine); }
+.pill-done { background: rgba(95, 208, 168, 0.16); color: var(--pine-bright); }
 
 /* Rules */
 .rule-form {
@@ -459,11 +510,11 @@ progress {
   overflow: hidden;
   border: 0;
   border-radius: 999px;
-  background: var(--snow);
+  background: var(--surface-2);
 }
-progress::-webkit-progress-bar { border-radius: 999px; background: var(--snow); }
-progress::-webkit-progress-value { border-radius: 999px; background: var(--pine); }
-progress::-moz-progress-bar { border-radius: 999px; background: var(--pine); }
+progress::-webkit-progress-bar { border-radius: 999px; background: var(--surface-2); }
+progress::-webkit-progress-value { border-radius: 999px; background: var(--pine-bright); }
+progress::-moz-progress-bar { border-radius: 999px; background: var(--pine-bright); }
 
 /* ---- Forms and buttons ------------------------------------------------ */
 
@@ -482,20 +533,21 @@ select {
   padding: 10px 12px;
   border: 1.5px solid var(--rule);
   border-radius: 6px;
-  background: var(--paper);
+  background: var(--field);
   font: inherit;
   color: inherit;
 }
 textarea { min-height: 7.5rem; resize: vertical; }
-input:focus, textarea:focus, select:focus { border-color: var(--night); }
-input[readonly] { color: var(--muted); background: var(--snow); }
+input:focus, textarea:focus, select:focus { border-color: var(--ink); }
+input[readonly] { color: var(--muted); background: var(--sky); }
+::placeholder { color: #7f93b5; opacity: 1; }
 
 .form-row { display: grid; gap: 0 16px; }
 @media (min-width: 560px) {
   .form-row { grid-template-columns: 1fr 1fr; }
 }
 
-.form-error { margin-top: 14px; font-weight: 700; color: var(--post-deep); }
+.form-error { margin-top: 14px; font-weight: 700; color: var(--error); }
 .form-error:empty { display: none; }
 
 .copy-row { display: flex; gap: 8px; margin-top: 14px; }
@@ -509,22 +561,23 @@ input[readonly] { color: var(--muted); background: var(--snow); }
   justify-content: center;
   min-height: 48px;
   padding: 10px 20px;
-  border: 2px solid var(--night);
+  border: 2px solid var(--ink);
   border-radius: 6px;
-  background: var(--paper);
+  background: var(--surface);
   font: inherit;
   font-weight: 700;
-  color: var(--night);
+  color: var(--ink);
   text-decoration: none;
   cursor: pointer;
 }
-.btn:hover { background: var(--snow); }
+.btn:hover { background: var(--surface-2); }
+.envelope .btn:hover { background: var(--snow); }
 .btn-primary,
 .btn-danger { border-color: var(--post); background: var(--post); color: #fff; }
 .btn-primary:hover,
 .btn-danger:hover { border-color: var(--post-deep); background: var(--post-deep); }
 .btn-quiet { border-color: var(--rule); }
-.btn-quiet:hover { border-color: var(--night); }
+.btn-quiet:hover { border-color: var(--ink); }
 .btn[disabled],
 .btn[disabled]:hover { cursor: not-allowed; opacity: 0.55; }
 
@@ -533,7 +586,7 @@ input[readonly] { color: var(--muted); background: var(--snow); }
   border: 0;
   background: none;
   font: inherit;
-  color: var(--post-deep);
+  color: var(--link);
   text-decoration: underline;
   text-underline-offset: 3px;
   cursor: pointer;
@@ -544,12 +597,13 @@ input[readonly] { color: var(--muted); background: var(--snow); }
 dialog {
   max-width: min(28rem, calc(100% - 32px));
   padding: 24px;
-  border: 0;
+  border: 1px solid var(--rule);
   border-radius: 10px;
-  color: var(--night);
-  box-shadow: 0 20px 50px rgba(20, 33, 61, 0.3);
+  background: var(--surface);
+  color: var(--ink);
+  box-shadow: 0 24px 60px rgba(0, 0, 0, 0.55);
 }
-dialog::backdrop { background: rgba(20, 33, 61, 0.55); }
+dialog::backdrop { background: rgba(4, 9, 22, 0.72); }
 dialog h2 { font-size: 1.75rem; }
 dialog p { margin-top: 10px; color: var(--muted); }
 .dialog-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 10px; margin-top: 22px; }
@@ -562,9 +616,10 @@ dialog p { margin-top: 10px; color: var(--muted); }
   max-width: calc(100% - 32px);
   padding: 12px 18px;
   border-radius: 8px;
-  background: var(--night);
+  background: var(--snow);
   font-weight: 700;
-  color: var(--snow);
+  color: var(--night);
+  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.4);
   opacity: 0;
   pointer-events: none;
   transform: translate(-50%, 16px);
@@ -575,4 +630,6 @@ dialog p { margin-top: 10px; color: var(--muted); }
 @media (prefers-reduced-motion: reduce) {
   html { scroll-behavior: auto; }
   *, *::before, *::after { transition: none !important; animation: none !important; }
+  /* The light stays put near the top instead of trailing the pointer. */
+  .glow { opacity: 0.8; transform: translate3d(50vw, 0, 0); }
 }
