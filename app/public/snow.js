@@ -1,8 +1,8 @@
 // Snow. It falls in front of the page and settles only where real snow could
 // rest: on the tops of boxes, buttons and fields, along lines, on the level
 // tops of letters (the bar of a T, the tip of a stem, the dot of an i, the
-// crest of a big round letter, never their curves or slopes), and along the
-// bottom of the window. Sweeping the pointer (or a
+// crest of a big round letter, never their curves or slopes), along the wire
+// of the string of lights, and along the bottom of the window. Sweeping the pointer (or a
 // finger) through it pushes it aside; a click or tap knocks it loose, and it
 // flies, falls and settles again. A soft light follows the pointer.
 //
@@ -32,6 +32,7 @@ const TEXT_MIN = 20;
 const CELL = 3; // width of one pile column on a box, in CSS pixels
 const CELL_T = 2; // and on a word, where letters need the detail
 const GROUND_MAX = 12; // low, so text scrolling past stays readable
+const WIRE_MAX = 3.5; // a thin line of snow along the string of lights
 const SLOPE = 2.4; // steepest step snow can rest on between neighbouring columns
 const SLOPE_T = 1.4; // the same on a letter, where columns are narrower
 const LEVEL = 0.5; // how far a letter's top may wander and still count as level
@@ -260,9 +261,37 @@ function collectText() {
   owners = [...byElement.values()].filter((o) => o.words.length);
 }
 
+// The wire the lights hang from, sampled every 2px from its SVG path.
+let wire = null;
+function collectWire() {
+  wire = null;
+  const path = document.querySelector('.garland-wire');
+  if (!path?.ownerSVGElement) return;
+  const svg = path.ownerSVGElement;
+  const n = Math.max(4, Math.floor(svg.width.baseVal.value / CELL_T));
+  const base = new Float32Array(n).fill(EMPTY);
+  const total = path.getTotalLength();
+  for (let l = 0; l <= total; l += 0.75) {
+    const pt = path.getPointAtLength(l);
+    const i = Math.floor(pt.x / CELL_T);
+    if (i >= 0 && i < n) base[i] = Math.min(base[i], pt.y - 0.8); // the top of the stroke
+  }
+  const runs = [];
+  let depth = 0;
+  for (let i = 0; i < n; i++) {
+    if (base[i] >= EMPTY) continue;
+    const start = i;
+    while (i + 1 < n && base[i + 1] < EMPTY) i++;
+    runs.push([start, i]);
+  }
+  for (const v of base) if (v < EMPTY) depth = Math.max(depth, v);
+  if (runs.length) wire = { svg, base, runs, depth };
+}
+
 function collect() {
   collectBoxes();
   collectText();
+  collectWire();
   scheduleStill();
 }
 
@@ -306,6 +335,17 @@ function geometry() {
         piles.set(w.key, pile);
       }
       out.push({ left: r.left + w.dx, top, width: w.width, cell: CELL_T, base: w.base, runs: w.runs, depth: w.depth, pile, max: w.max, light: o.light });
+    }
+  }
+  if (wire?.svg.isConnected) {
+    const r = wire.svg.getBoundingClientRect();
+    if (r.top + wire.depth > -10 && r.top < H) {
+      let pile = piles.get('wire');
+      if (!pile || pile.h.length !== wire.base.length) {
+        pile = { h: seedLetters(wire.runs, wire.base.length, WIRE_MAX), spill: 0 };
+        piles.set('wire', pile);
+      }
+      out.push({ left: r.left, top: r.top, width: wire.base.length * CELL_T, cell: CELL_T, base: wire.base, runs: wire.runs, depth: wire.depth, pile, max: WIRE_MAX });
     }
   }
   out.push({
@@ -738,6 +778,7 @@ new MutationObserver(() => scheduleCollect()).observe(document.getElementById('a
 });
 // Words move when fonts arrive or something finishes animating.
 document.fonts?.ready.then(() => scheduleCollect(0));
+window.addEventListener('garlandbuilt', () => scheduleCollect(30));
 document.fonts?.addEventListener?.('loadingdone', () => scheduleCollect());
 document.addEventListener('transitionend', () => scheduleCollect(60));
 document.addEventListener('animationend', () => scheduleCollect(60));

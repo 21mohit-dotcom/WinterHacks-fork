@@ -1,12 +1,14 @@
 // Holiday dressing for the night sky: a string of lights hanging under the
 // airmail stripe, stars, a crescent moon, and a line of snowy pines along the
-// bottom of the window. Bulbs near the pointer glow brighter.
+// bottom of the window. Each bulb casts a soft pool of light around it, and
+// the colours chase along the string. Bulbs near the pointer glow brighter.
 //
 // Decoration only: aria-hidden and never in the way of a click. With "reduce
 // motion" on, the lights and stars stop twinkling (see styles.css).
 
 const SVG = 'http://www.w3.org/2000/svg';
 const BULBS = ['#ff5a6e', '#f2b630', '#5fd0a8', '#8fc2ff'];
+const STEP = 0.75; // seconds each bulb shows one colour (see @keyframes chase)
 const rand = (a, b) => a + Math.random() * (b - a);
 
 // Custom properties go through the CSSOM: the page's security policy blocks
@@ -53,23 +55,40 @@ function buildGarland() {
     }
   }
   svg.append(svgEl('path', { d: wire, class: 'garland-wire' }));
+  const halos = [];
   spots.forEach((spot, i) => {
+    // Neighbours start the colour cycle one step apart, so colour runs along
+    // the string.
+    const timing = {
+      '--c': BULBS[i % BULBS.length],
+      '--cd': `${(-(i % BULBS.length) * STEP).toFixed(2)}s`,
+      '--d': `${rand(0, 1.5).toFixed(2)}s`,
+      '--t': `${rand(0.7, 1.4).toFixed(2)}s`,
+    };
+    const halo = document.createElement('div');
+    halo.className = 'halo';
+    for (const [k, v] of Object.entries({ ...timing, left: `${spot.x.toFixed(1)}px`, top: `${(spot.y + 10).toFixed(1)}px` })) {
+      halo.style.setProperty(k, v);
+    }
+    halos.push(halo);
     const g = svgEl(
       'g',
       {
         class: 'bulb',
         transform: `translate(${spot.x.toFixed(1)} ${spot.y.toFixed(1)}) rotate(${(spot.tilt * 0.4).toFixed(1)})`,
       },
-      { '--c': BULBS[i % BULBS.length], '--d': `${rand(0, 4).toFixed(2)}s`, '--t': `${rand(1.8, 3.6).toFixed(2)}s` },
+      timing,
     );
     g.append(svgEl('rect', { x: -2.4, y: -1, width: 4.8, height: 5, rx: 1.2, class: 'bulb-cap' }));
     g.append(svgEl('ellipse', { cx: 0, cy: 10, rx: 4, ry: 6.4, class: 'bulb-glass' }));
     g.append(svgEl('ellipse', { cx: -1.3, cy: 7.6, rx: 1, ry: 2, class: 'bulb-shine' }));
     svg.append(g);
   });
-  garland.replaceChildren(svg);
+  garland.replaceChildren(...halos, svg);
   const top = garland.offsetTop;
-  bulbs = [...svg.querySelectorAll('.bulb')].map((node, i) => ({ node, x: spots[i].x, y: top + spots[i].y + 10, lit: false }));
+  bulbs = [...svg.querySelectorAll('.bulb')].map((node, i) => ({ node, halo: halos[i], x: spots[i].x, y: top + spots[i].y + 10, lit: false }));
+  // Let the snow know there's a new wire to settle on.
+  window.dispatchEvent(new Event('garlandbuilt'));
 }
 
 // ---- The sky -------------------------------------------------------------------
@@ -191,6 +210,7 @@ function lightBulbs() {
     if (near !== b.lit) {
       b.lit = near;
       b.node.classList.toggle('lit', near);
+      b.halo.classList.toggle('lit', near);
     }
   }
 }
