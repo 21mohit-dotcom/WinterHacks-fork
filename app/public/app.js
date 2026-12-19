@@ -374,6 +374,13 @@ function labelHtml(recipient, group) {
 }
 
 // The one animated moment: tearing the envelope open.
+// Ask snow.js for a flurry of snow off the top of an element.
+function snowBurst(el) {
+  if (!el) return;
+  const r = el.getBoundingClientRect();
+  window.dispatchEvent(new CustomEvent('snowburst', { detail: { x: r.left, y: r.top, width: r.width } }));
+}
+
 function wireEnvelope(root, onOpen) {
   const button = root.querySelector('[data-open]');
   if (!button) return;
@@ -384,6 +391,7 @@ function wireEnvelope(root, onOpen) {
     button.disabled = true;
     label.hidden = false;
     envelope.dataset.state = 'open';
+    snowBurst(envelope);
 
     let finished = false;
     const finish = () => {
@@ -996,6 +1004,12 @@ async function renderMe(token, { quiet = false } = {}) {
   });
 
   wireCopy();
+
+  // The first time someone sees their Santa, the snow celebrates with them.
+  if (data.reveal && !sessionStorage.getItem(`santa.celebrated.${groupId}`)) {
+    sessionStorage.setItem(`santa.celebrated.${groupId}`, '1');
+    setTimeout(() => snowBurst(app.querySelector('.reveal-name')), 250);
+  }
 
   const area = app.querySelector('.draw-area');
   const chatSlot = app.querySelector('#chat-slot');

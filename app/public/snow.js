@@ -1,19 +1,36 @@
-// Snow. It falls behind the page, settles on the tops of boxes and along the
-// bottom of the window, and the cursor (or a finger) can push the piles aside
-// or knock them loose. A soft light follows the pointer and brightens the
-// snow near it.
+// Snow. It falls in front of the page and settles wherever it lands: on the
+// tops of boxes, buttons and fields, along lines, on the letters of words
+// themselves, and along the bottom of the window. Sweeping the pointer (or a
+// finger) through it pushes it aside; a click or tap knocks it loose, and it
+// flies, falls and settles again. A soft light follows the pointer.
 //
-// Decoration only: the canvas is aria-hidden, takes no pointer events and
-// sits behind the content, so it never covers a button. With "reduce motion"
-// on, the snow is drawn once and stays still.
+// Decoration only: the canvas is aria-hidden and takes no pointer events, so
+// every click goes straight through to the page underneath. With "reduce
+// motion" on, the snow is drawn once and stays still.
 
 const reduce = window.matchMedia('(prefers-reduced-motion: reduce)');
-const SURFACES = '.panel, .callout, .draw-area .envelope, .steps li, .problem';
-const CELL = 3; // width of one pile column, in CSS pixels
-const BOX_MAX = 16; // boxes sit 24px apart, so piles stay inside the gap
+
+// Things with a flat top: [selector, deepest pile in px, inset from the ends].
+const BOXES = [
+  ['.panel, .callout, .draw-area .envelope, .problem', 16, 6],
+  ['.steps li', 12, 0],
+  ['.btn, .chip, .pill, .count', 5, 5],
+  ['input:not([type=hidden]):not([type=checkbox]):not([type=radio]), textarea, select', 5, 4],
+  ['progress, .msg', 4, 4],
+  // Lines between rows and sections.
+  ['.label-fields > div, .chat-block, .gift-block + .gift-block, .people li + li, .rules li', 3, 0],
+];
+const TEXT_ROOTS = '#app, .topbar, .footer';
+const TEXT_SKIP = 'script, style, textarea, select, option, svg, .visually-hidden, dialog, .postmark, .stamp';
+const MAX_WORDS = 900;
+
+const CELL = 3; // width of one pile column on a box, in CSS pixels
+const CELL_T = 2; // and on a word, where letters need the detail
 const GROUND_MAX = 12; // low, so text scrolling past stays readable
-const SLOPE = 2.4; // steepest step between neighbouring columns
+const SLOPE = 2.4; // steepest step snow can rest on between neighbouring columns
 const LIGHT = 240; // radius of the pointer's light on the snow
+const EMPTY = 1e6; // a column with nothing to land on (the gap between letters)
+const BUCKET = 32; // landing checks only look at surfaces in the same 32px strip
 
 const canvas = document.createElement('canvas');
 canvas.className = 'snow';
@@ -30,10 +47,12 @@ let H = 0;
 let flakes = [];
 let bits = []; // snow knocked loose: flies, falls, and settles again
 let ground = new Float32Array(0);
-let groundSpill = 0;
-let surfaces = [];
-const piles = new Map(); // surface key -> { h: Float32Array, spillL, spillR }
+let boxes = [];
+let owners = []; // elements holding words, each with its words' letter tops
+const piles = new Map(); // surface key -> { h: Float32Array, spill }
 const pointer = { x: -1e4, y: -1e4, vx: 0, vy: 0, active: false, moved: false };
+
+const routeKey = () => location.hash.split('/').slice(0, 2).join('/');
 
 // ---- Piles -----------------------------------------------------------------
 
@@ -48,6 +67,18 @@ function seed(n, max) {
   return h;
 }
 
+// A light dusting on the flat tops of letters, none on their steep sides.
+function seedLetters(base, max) {
+  const h = new Float32Array(base.length);
+  for (let i = 0; i < base.length; i++) {
+    if (base[i] >= EMPTY) continue;
+    const l = base[i - 1] ?? EMPTY;
+    const r = base[i + 1] ?? EMPTY;
+    if (l < EMPTY && r < EMPTY && Math.abs(l - r) <= 2) h[i] = max * rand(0.3, 0.65);
+  }
+  return h;
+}
+
 function resample(old, n) {
   if (old.length === n) return old;
   const h = new Float32Array(n);
@@ -55,103 +86,288 @@ function resample(old, n) {
   return h;
 }
 
-function collectSurfaces() {
+// ---- Finding surfaces --------------------------------------------------------
+
+function collectBoxes() {
   const seen = new Map();
-  surfaces = [...document.querySelectorAll(SURFACES)].map((el) => {
-    // Key piles by page and position, so a quiet refresh of the page keeps
-    // the snow where it was.
-    const base = `${location.hash.split('/').slice(0, 2).join('/')}|${el.className}`;
-    const nth = (seen.get(base) || 0) + 1;
-    seen.set(base, nth);
-    const key = `${base}|${nth}`;
-    const max = el.matches('.steps li') ? 12 : BOX_MAX;
-    return { el, key, max, isPanel: el.classList.contains('panel') };
-  });
+  boxes = [];
+  for (const [selector, max, inset] of BOXES) {
+    for (const el of document.querySelectorAll(selector)) {
+      // Key piles by page and position, so a quiet refresh of the page keeps
+      // the snow where it was.
+      const base = `${routeKey()}|${el.tagName}.${el.className}`;
+      const nth = (seen.get(base) || 0) + 1;
+      seen.set(base, nth);
+      boxes.push({ el, key: `${base}|${nth}`, max, inset, isPanel: el.classList.contains('panel') });
+    }
+  }
+}
+
+// The top of the ink in each 2px column of a word, measured by drawing the
+// word off-screen in the same font. Cached, so re-scanning a page is cheap.
+const profiles = new Map();
+const probe = document.createElement('canvas');
+const pctx = probe.getContext('2d', { willReadFrequently: true });
+
+function letterTops(word, font, spacing, width, height) {
+  const key = `${font}|${spacing}|${Math.round(width)}|${Math.round(height)}|${word}`;
+  if (profiles.has(key)) return profiles.get(key);
+  const w = Math.ceil(width) + 2;
+  const hgt = Math.ceil(height) + 2;
+  if (probe.width < w) probe.width = w;
+  if (probe.height < hgt) probe.height = hgt;
+  pctx.clearRect(0, 0, probe.width, probe.height);
+  pctx.font = font;
+  if ('letterSpacing' in pctx) pctx.letterSpacing = spacing;
+  pctx.textBaseline = 'alphabetic';
+  pctx.fillStyle = '#000';
+  const m = pctx.measureText(word);
+  pctx.fillText(word, 0, m.fontBoundingBoxAscent ?? m.actualBoundingBoxAscent);
+  const data = pctx.getImageData(0, 0, w, hgt).data;
+
+  const n = Math.max(1, Math.floor(width / CELL_T));
+  const base = new Float32Array(n);
+  let depth = 0;
+  let inked = false;
+  for (let i = 0; i < n; i++) {
+    let top = EMPTY;
+    const xa = i * CELL_T;
+    for (let y = 0; y < hgt && top === EMPTY; y++) {
+      for (let x = xa; x < xa + CELL_T; x++) {
+        if (data[(y * w + x) * 4 + 3] > 110) {
+          top = y;
+          break;
+        }
+      }
+    }
+    base[i] = top;
+    if (top < EMPTY) {
+      inked = true;
+      depth = Math.max(depth, top);
+    }
+  }
+  const runs = [];
+  for (let i = 0; i < n; i++) {
+    if (base[i] >= EMPTY) continue;
+    const start = i;
+    while (i + 1 < n && base[i + 1] < EMPTY) i++;
+    runs.push([start, i]);
+  }
+  const profile = inked ? { base, runs, depth } : null;
+  profiles.set(key, profile);
+  return profile;
+}
+
+function visible(el) {
+  return el.checkVisibility ? el.checkVisibility({ opacityProperty: true, visibilityProperty: true }) : true;
+}
+
+function collectText() {
+  const byElement = new Map();
+  const counts = new Map();
+  const route = routeKey();
+  const range = document.createRange();
+  let total = 0;
+  for (const root of document.querySelectorAll(TEXT_ROOTS)) {
+    const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+    for (let node = walker.nextNode(); node && total < MAX_WORDS; node = walker.nextNode()) {
+      const text = node.nodeValue;
+      if (!text || !/\S/.test(text)) continue;
+      const el = node.parentElement;
+      if (!el || el.closest(TEXT_SKIP)) continue;
+      // Never trace the name on an envelope that's still being opened.
+      if (el.closest('.label') && el.closest('.envelope')?.querySelector('.envelope-cover')) continue;
+      if (!visible(el)) continue;
+      const cs = getComputedStyle(el);
+      const size = parseFloat(cs.fontSize);
+      if (size < 13 || cs.color === 'rgba(0, 0, 0, 0)') continue;
+
+      let owner = byElement.get(el);
+      if (!owner) {
+        const r = el.getBoundingClientRect();
+        if (!r.width) continue;
+        owner = { el, r, words: [] };
+        byElement.set(el, owner);
+      }
+      const font = `${cs.fontStyle} ${cs.fontWeight} ${cs.fontSize} ${cs.fontFamily}`;
+      const spacing = cs.letterSpacing === 'normal' ? '0px' : cs.letterSpacing;
+      const max = Math.min(9, Math.max(1.6, size * 0.13));
+
+      for (const match of text.matchAll(/\S+/g)) {
+        range.setStart(node, match.index);
+        range.setEnd(node, match.index + match[0].length);
+        const rects = range.getClientRects();
+        if (rects.length !== 1) continue;
+        const r = rects[0];
+        if (r.width < 4 || r.height < 8) continue;
+        const word = cs.textTransform === 'uppercase' ? match[0].toUpperCase() : match[0];
+        const profile = letterTops(word, font, spacing, r.width, r.height);
+        if (!profile) continue;
+        const nth = (counts.get(word) || 0) + 1;
+        counts.set(word, nth);
+        owner.words.push({
+          ...profile,
+          dx: r.left - owner.r.left,
+          dy: r.top - owner.r.top,
+          width: profile.base.length * CELL_T,
+          max,
+          key: `${route}|w|${word}|${nth}`,
+        });
+        total++;
+      }
+    }
+  }
+  owners = [...byElement.values()].filter((o) => o.words.length);
+}
+
+function collect() {
+  collectBoxes();
+  collectText();
   scheduleStill();
 }
 
+let collectTimer = 0;
+function scheduleCollect(delay = 120) {
+  clearTimeout(collectTimer);
+  collectTimer = setTimeout(collect, delay);
+}
+
+// Where every surface is right now, in window coordinates. Boxes and words
+// are measured from their elements each frame, so scrolling, opening an
+// envelope or a panel growing carries the snow along with them.
 function geometry() {
   const out = [];
-  for (const s of surfaces) {
-    if (!s.el.isConnected) continue;
-    const r = s.el.getBoundingClientRect();
-    if (r.width < 48 || r.bottom < -40 || r.top > H + 40) continue;
-    const inset = s.el.matches('.steps li') ? 0 : 6; // keep clear of rounded corners
+  for (const b of boxes) {
+    if (!b.el.isConnected) continue;
+    const r = b.el.getBoundingClientRect();
+    if (r.width < 24 || !r.height || r.bottom < -40 || r.top > H + 40) continue;
+    const inset = Math.min(b.inset, r.width / 6);
     const width = r.width - inset * 2;
     const n = Math.max(4, Math.round(width / CELL));
-    let pile = piles.get(s.key);
+    let pile = piles.get(b.key);
     if (!pile) {
-      pile = { h: seed(n, s.max), spillL: 0, spillR: 0 };
-      piles.set(s.key, pile);
+      pile = { h: seed(n, b.max), spill: 0 };
+      piles.set(b.key, pile);
     } else {
       pile.h = resample(pile.h, n);
     }
-    out.push({ s, r, left: r.left + inset, top: r.top, width, cell: width / n, pile, max: s.max });
+    out.push({ s: b, r, left: r.left + inset, top: r.top, width, cell: width / n, base: null, runs: [[0, n - 1]], depth: 0, pile, max: b.max });
+  }
+  for (const o of owners) {
+    if (!o.el.isConnected) continue;
+    const r = o.el.getBoundingClientRect();
+    if (!r.width || r.bottom < -30 || r.top > H + 30) continue;
+    for (const w of o.words) {
+      const top = r.top + w.dy;
+      if (top > H + 10 || top + w.depth < -10) continue;
+      let pile = piles.get(w.key);
+      if (!pile || pile.h.length !== w.base.length) {
+        pile = { h: seedLetters(w.base, w.max), spill: 0 };
+        piles.set(w.key, pile);
+      }
+      out.push({ left: r.left + w.dx, top, width: w.width, cell: CELL_T, base: w.base, runs: w.runs, depth: w.depth, pile, max: w.max });
+    }
   }
   out.push({
     left: 0,
     top: H,
     width: W,
     cell: W / ground.length,
-    pile: { h: ground, spillL: 0, spillR: 0 },
+    base: null,
+    runs: [[0, ground.length - 1]],
+    depth: 0,
+    pile: { h: ground, spill: 0 },
     max: GROUND_MAX,
     isGround: true,
   });
   return out;
 }
 
-// Where a particle moving from y0 to y1 at x first meets snow, if it does.
-function landing(geo, x, y0, y1) {
-  let best = null;
+function bucketize(geo) {
+  const buckets = Array.from({ length: Math.ceil(W / BUCKET) + 1 }, () => []);
   for (const g of geo) {
+    const from = Math.max(0, Math.floor(g.left / BUCKET));
+    const to = Math.min(buckets.length - 1, Math.floor((g.left + g.width) / BUCKET));
+    for (let k = from; k <= to; k++) buckets[k].push(g);
+  }
+  return buckets;
+}
+
+const baseAt = (g, i) => (g.base ? g.base[i] : 0);
+
+// Where a particle moving from y0 to y1 at x first meets snow, if it does.
+function landing(buckets, x, y0, y1) {
+  const list = buckets[Math.floor(x / BUCKET)];
+  if (!list) return null;
+  let best = null;
+  for (const g of list) {
     if (x < g.left || x >= g.left + g.width) continue;
     const i = Math.min(g.pile.h.length - 1, Math.floor((x - g.left) / g.cell));
-    const surface = g.top - g.pile.h[i];
+    const b = baseAt(g, i);
+    if (b >= EMPTY) continue;
+    const surface = g.top + b - g.pile.h[i];
     if (y0 <= surface + 0.5 && y1 >= surface && (!best || surface < best.surface)) best = { g, i, surface };
   }
   return best;
 }
 
 function deposit(g, i, amount) {
-  const h = g.pile.h;
-  const add = (j, a) => {
-    if (j >= 0 && j < h.length) h[j] = Math.min(g.max, h[j] + a);
+  const { h } = g.pile;
+  const a = g.base ? amount * 0.45 : amount;
+  const add = (j, part) => {
+    if (j >= 0 && j < h.length && baseAt(g, j) < EMPTY) h[j] = Math.min(g.max * 1.05, h[j] + part);
   };
-  add(i, amount * 0.5);
-  add(i - 1, amount * 0.25);
-  add(i + 1, amount * 0.25);
+  add(i, a * 0.5);
+  add(i - 1, a * 0.25);
+  add(i + 1, a * 0.25);
 }
 
-// Let steep steps slide, so piles settle into soft mounds and slowly spill
-// over the ends of a box.
+function shed(g, x, y) {
+  if (g.pile.spill <= 2.5) return;
+  g.pile.spill = 0;
+  bits.push({ x, y, vx: rand(-0.35, 0.35), vy: 0.2, s: 2 });
+}
+
+// Snow slides until it can rest: into soft mounds on a box, onto the flat
+// tops of letters, and off the ends of each, where it drops to whatever is
+// below.
 function settle(g) {
   const { h } = g.pile;
-  for (let i = 0; i < h.length - 1; i++) {
-    const d = h[i] - h[i + 1];
-    if (Math.abs(d) > SLOPE) {
-      const move = (Math.abs(d) - SLOPE) * 0.25;
-      if (d > 0) {
-        h[i] -= move;
-        h[i + 1] += move;
-      } else {
-        h[i] += move;
-        h[i + 1] -= move;
-      }
+  const n = h.length;
+  for (let i = 0; i < n - 1; i++) {
+    const b0 = baseAt(g, i);
+    const b1 = baseAt(g, i + 1);
+    if (b0 >= EMPTY || b1 >= EMPTY) continue;
+    const d = b1 - h[i + 1] - (b0 - h[i]); // > 0 when column i stands higher
+    if (d > SLOPE && h[i] > 0) {
+      const move = Math.min(h[i], (d - SLOPE) * 0.25);
+      h[i] -= move;
+      h[i + 1] += move;
+    } else if (d < -SLOPE && h[i + 1] > 0) {
+      const move = Math.min(h[i + 1], (-d - SLOPE) * 0.25);
+      h[i + 1] -= move;
+      h[i] += move;
     }
   }
   if (g.isGround) return;
-  for (const [end, side] of [
-    [0, 'spillL'],
-    [h.length - 1, 'spillR'],
-  ]) {
-    if (h[end] > SLOPE * 1.5) {
-      const lost = (h[end] - SLOPE * 1.5) * 0.08;
-      h[end] -= lost;
-      g.pile[side] += lost;
-      if (g.pile[side] > 2.5) {
-        g.pile[side] = 0;
-        const x = side === 'spillL' ? g.left - 1 : g.left + g.width + 1;
-        bits.push({ x, y: g.top - h[end], vx: side === 'spillL' ? -0.3 : 0.3, vy: 0.2, s: 2 });
+  for (let i = 0; i < n; i++) {
+    if (h[i] > g.max) {
+      g.pile.spill += h[i] - g.max;
+      h[i] = g.max;
+      shed(g, g.left + (i + 0.5) * g.cell, g.top + baseAt(g, i) - h[i]);
+    }
+  }
+  const edge = g.base ? g.max * 0.6 : SLOPE * 1.5;
+  for (const [a, b] of g.runs) {
+    for (const [end, x] of [
+      [a, g.left + a * g.cell - 1],
+      [b, g.left + (b + 1) * g.cell + 1],
+    ]) {
+      if (h[end] > edge) {
+        const lost = (h[end] - edge) * 0.08;
+        h[end] -= lost;
+        g.pile.spill += lost;
+        shed(g, x, g.top + baseAt(g, end) - h[end]);
       }
     }
   }
@@ -173,7 +389,7 @@ function makeFlake(anywhere) {
     phase: rand(0, 6.28),
     rot: rand(0, 6.28),
     spin: rand(-0.012, 0.012),
-    alpha: rand(0.45, 0.85),
+    alpha: rand(0.4, 0.8),
   };
 }
 
@@ -189,6 +405,7 @@ function resize() {
   const want = Math.round(Math.min(150, Math.max(40, (W * H) / 9000)));
   while (flakes.length < want) flakes.push(makeFlake(true));
   flakes.length = want;
+  scheduleCollect(60);
   scheduleStill();
 }
 
@@ -196,29 +413,33 @@ function resize() {
 
 function knockLoose(geo, radius, strength) {
   for (const g of geo) {
-    const top = g.top;
     if (pointer.x < g.left - radius || pointer.x > g.left + g.width + radius) continue;
-    if (pointer.y < top - g.max - radius * 0.6 || pointer.y > top + 6) continue;
+    if (pointer.y < g.top - g.max - radius * 0.6 || pointer.y > g.top + g.depth + 6) continue;
     const { h } = g.pile;
     const from = Math.max(0, Math.floor((pointer.x - radius - g.left) / g.cell));
     const to = Math.min(h.length - 1, Math.ceil((pointer.x + radius - g.left) / g.cell));
     let removed = 0;
+    let at = g.top;
     for (let i = from; i <= to; i++) {
+      const b = baseAt(g, i);
+      if (b >= EMPTY) continue;
+      const top = g.top + b;
       const dx = g.left + (i + 0.5) * g.cell - pointer.x;
       const reach = Math.sqrt(Math.max(0, radius * radius - dx * dx));
-      // Carve a round dent wherever the pointer reaches into the pile.
+      // Carve a round dent wherever the pointer reaches into the snow.
       const keep = Math.max(0, top - pointer.y - reach * strength);
       if (h[i] > keep) {
         removed += h[i] - keep;
         h[i] = keep;
+        at = top;
       }
     }
-    const count = Math.min(strength > 1 ? 36 : 12, Math.round(removed / 4));
+    const count = Math.min(strength > 1 ? 36 : 12, Math.round(removed / (g.base ? 1.5 : 4)));
     for (let k = 0; k < count; k++) {
       const spread = rand(-1, 1);
       bits.push({
         x: pointer.x + spread * radius * 0.8,
-        y: top - rand(1, 6),
+        y: at - rand(1, 5),
         vx: pointer.vx * 0.35 + spread * (strength > 1 ? 3 : 1.2),
         vy: -rand(1.5, 3.5) * strength - Math.abs(pointer.vy) * 0.15,
         s: rand(1.5, 3),
@@ -248,7 +469,7 @@ function onLeave() {
   pointer.active = false;
   pointer.x = pointer.y = -1e4;
   glow.classList.remove('on');
-  for (const s of surfaces) s.el.style.removeProperty('--px');
+  for (const b of boxes) b.el.style.removeProperty('--px');
 }
 
 let burst = false;
@@ -257,16 +478,50 @@ function onDown(event) {
   burst = true;
 }
 
+// The page can ask for a flurry, e.g. when an envelope is torn open.
+window.addEventListener('snowburst', (event) => {
+  if (reduce.matches) return;
+  const { x, y, width } = event.detail || {};
+  for (let k = 0; k < 80; k++) {
+    bits.push({ x: x + rand(0, width), y: y - rand(0, 8), vx: rand(-2.4, 2.4), vy: -rand(2.5, 7), s: rand(1.5, 3.2) });
+  }
+});
+
 // ---- Drawing -----------------------------------------------------------------
 
-function drawPile(g) {
+function drawPile(g, edgeOnly) {
   const { h } = g.pile;
-  ctx.beginPath();
-  ctx.moveTo(g.left, g.top);
-  for (let i = 0; i < h.length; i++) ctx.lineTo(g.left + (i + 0.5) * g.cell, g.top - h[i]);
-  ctx.lineTo(g.left + g.width, g.top);
-  ctx.closePath();
-  ctx.fill();
+  for (const [a, b] of g.runs) {
+    let any = false;
+    for (let i = a; i <= b && !any; i++) any = h[i] > 0.15;
+    if (!any) continue;
+    if (edgeOnly) {
+      // Just the top of the snow, so it still reads on white paper. Only
+      // where there is snow: bare letters get no outline.
+      ctx.beginPath();
+      let drawing = false;
+      for (let i = a; i <= b; i++) {
+        if (h[i] < 0.6) {
+          drawing = false;
+          continue;
+        }
+        const x = g.left + (i + 0.5) * g.cell;
+        const y = g.top + baseAt(g, i) - h[i];
+        if (drawing) ctx.lineTo(x, y);
+        else ctx.moveTo(x, y);
+        drawing = true;
+      }
+      ctx.stroke();
+      continue;
+    }
+    ctx.beginPath();
+    ctx.moveTo(g.left + a * g.cell, g.top + baseAt(g, a));
+    for (let i = a; i <= b; i++) ctx.lineTo(g.left + (i + 0.5) * g.cell, g.top + baseAt(g, i) - h[i]);
+    ctx.lineTo(g.left + (b + 1) * g.cell, g.top + baseAt(g, b));
+    if (g.base) for (let i = b; i >= a; i--) ctx.lineTo(g.left + (i + 0.5) * g.cell, g.top + g.base[i]);
+    ctx.closePath();
+    ctx.fill();
+  }
 }
 
 function drawCrystal(f) {
@@ -291,8 +546,12 @@ function draw(geo) {
   ctx.clearRect(0, 0, W, H);
 
   // Moonlit snow: a little dim, so the pointer's light has something to do.
-  ctx.fillStyle = 'rgba(206, 220, 240, 0.9)';
+  ctx.fillStyle = 'rgba(214, 226, 243, 0.94)';
   for (const g of geo) drawPile(g);
+  ctx.strokeStyle = 'rgba(118, 146, 190, 0.55)';
+  ctx.lineWidth = 0.9;
+  ctx.lineJoin = 'round';
+  for (const g of geo) if (!g.isGround) drawPile(g, true);
 
   ctx.fillStyle = '#d6e2f3';
   for (const f of flakes) {
@@ -349,6 +608,7 @@ function step(t) {
   const dt = Math.min(2.5, (t - last) / 16.67) || 1;
   last = t;
   const geo = geometry();
+  const buckets = bucketize(geo);
 
   if (pointer.moved || burst) {
     const speed = Math.hypot(pointer.vx, pointer.vy);
@@ -363,7 +623,7 @@ function step(t) {
     f.y += f.vy * dt;
     f.x += Math.sin(t * 0.001 * f.freq + f.phase) * f.sway * dt;
     f.rot += f.spin * dt;
-    const hit = landing(geo, f.x, y0, f.y);
+    const hit = landing(buckets, f.x, y0, f.y);
     if (hit) {
       deposit(hit.g, hit.i, f.crystal ? 1.6 : f.size * 0.6);
       Object.assign(f, makeFlake(false));
@@ -379,7 +639,7 @@ function step(t) {
     b.vx *= 0.985;
     b.x += b.vx * dt;
     b.y += b.vy * dt;
-    const hit = b.vy > 0 ? landing(geo, b.x, y0, b.y) : null;
+    const hit = b.vy > 0 ? landing(buckets, b.x, y0, b.y) : null;
     if (hit) {
       deposit(hit.g, hit.i, b.s * 0.55);
       bits.splice(k, 1);
@@ -387,7 +647,7 @@ function step(t) {
       bits.splice(k, 1);
     }
   }
-  if (bits.length > 400) bits.splice(0, bits.length - 400);
+  if (bits.length > 500) bits.splice(0, bits.length - 500);
 
   for (const g of geo) settle(g);
   lightBoxes(geo);
@@ -414,10 +674,21 @@ function scheduleStill() {
 }
 
 resize();
-collectSurfaces();
+collect();
 window.addEventListener('resize', resize);
 window.addEventListener('scroll', scheduleStill, { passive: true });
-new MutationObserver(collectSurfaces).observe(document.getElementById('app'), { childList: true, subtree: true });
+new MutationObserver(() => scheduleCollect()).observe(document.getElementById('app'), {
+  childList: true,
+  subtree: true,
+  characterData: true,
+  attributes: true,
+  attributeFilter: ['hidden', 'data-state', 'open'],
+});
+// Words move when fonts arrive or something finishes animating.
+document.fonts?.ready.then(() => scheduleCollect(0));
+document.fonts?.addEventListener?.('loadingdone', () => scheduleCollect());
+document.addEventListener('transitionend', () => scheduleCollect(60));
+document.addEventListener('animationend', () => scheduleCollect(60));
 
 window.addEventListener('pointermove', (e) => !reduce.matches && onMove(e), { passive: true });
 window.addEventListener('pointerdown', (e) => !reduce.matches && onDown(e), { passive: true });
