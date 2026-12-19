@@ -235,3 +235,15 @@ test('rule added after the draw only fixes the Santas who break it', () => {
   assert.ok(isValid(fixed.assignments, ids, rules));
   assert.ok(fixed.changed.length <= 2);
 });
+
+test('one-way rules: a giver never gets a blocked recipient, but the reverse is allowed', () => {
+  const ids = ['a', 'b', 'c', 'd', 'e', 'f'];
+  const oneWay = ids.map((id, i) => [id, ids[(i + 1) % ids.length], true]);
+  let reverseSeen = false;
+  for (let i = 0; i < 300; i++) {
+    const { assignments } = draw(ids, oneWay);
+    for (const [g, r, ] of oneWay) assert.notEqual(assignments[g], r);
+    if (ids.some((id, k) => assignments[ids[(k + 1) % ids.length]] === id)) reverseSeen = true;
+  }
+  assert.ok(reverseSeen, 'a one-way rule should not block the reverse direction');
+});

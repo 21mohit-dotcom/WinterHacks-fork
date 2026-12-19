@@ -73,6 +73,15 @@ function bearer(headers = {}) {
 // Groups and their people expire 45 days after the exchange (DynamoDB TTL).
 const expiryFor = (exchangeDate) => Math.floor((Date.parse(exchangeDate) + 45 * DAY_MS) / 1000);
 
+// "Hostel B-wing 2026" becomes "Hostel B-wing 2027"; other names stay as they are.
+const nextYearName = (name) => name.replace(/\b(20\d\d)\b/g, (y) => String(Number(y) + 1));
+
+const plusYear = (iso) => {
+  const d = new Date(`${iso}T00:00:00Z`);
+  d.setUTCFullYear(d.getUTCFullYear() + 1);
+  return d.toISOString().slice(0, 10);
+};
+
 const listNames = (names) =>
   names.length <= 1 ? names.join('') : `${names.slice(0, -1).join(', ')} and ${names[names.length - 1]}`;
 
@@ -549,6 +558,7 @@ export function createApi(store, { rng = Math.random, now = () => Date.now(), id
           drawnAt: group.drawnAt,
           shape: group.shape,
           gifts,
+          lastYear: (group.lastYear || []).length,
         },
         reveal: revealFor(group, people, null),
         people: people.map((p) => ({
@@ -622,12 +632,26 @@ export function createApi(store, { rng = Math.random, now = () => Date.now(), id
       }
       const people = await activePeople(group.groupId);
       const ids = people.map((p) => p.participantId);
+      // Last year's pairs, matched by name: nobody gives to the same person again.
+      const idByName = new Map(people.map((p) => [p.name.toLowerCase(), p.participantId]));
+      const lastYear = (group.lastYear || [])
+        .map(([giver, recipient]) => [idByName.get(giver), idByName.get(recipient), true])
+        .filter(([a, b]) => a && b);
       let result;
+      let repeats = false;
       try {
-        result = draw(ids, group.exclusions, rng);
+        result = draw(ids, [...group.exclusions, ...lastYear], rng);
       } catch (err) {
-        if (err instanceof DrawError) throw drawProblem(err, people, 'These rules leave no valid draw.');
-        throw err;
+        if (!(err instanceof DrawError)) throw err;
+        if (!lastYear.length) throw drawProblem(err, people, 'These rules leave no valid draw.');
+        // Too few people to avoid every repeat: keep the organizer's rules and allow some.
+        try {
+          result = draw(ids, group.exclusions, rng);
+          repeats = true;
+        } catch (again) {
+          if (again instanceof DrawError) throw drawProblem(again, people, 'These rules leave no valid draw.');
+          throw again;
+        }
       }
       // On a redraw, everyone who already opened theirs sees an "updated" note.
       const changedAt = group.status === 'drawn' ? markChanged({}, ids) : {};
@@ -635,8 +659,48 @@ export function createApi(store, { rng = Math.random, now = () => Date.now(), id
         group: { ...group, status: 'drawn', assignments: result.assignments, shape: result.shape, drawnAt: now(), changedAt },
         expectedVersion: group.version,
       });
-      return { status: 200, body: { ok: true, shape: result.shape } };
+      return { status: 200, body: { ok: true, shape: result.shape, repeats } };
     });
+  }
+
+  // After the reveal: start next year's group with the same budget and date,
+  // remembering who gave to whom so nobody draws the same person again.
+  async function nextYearRoute(req) {
+    const group = await asAdmin(req);
+    if (!group.revealedAt) throw new HttpError(409, 'Reveal the Santas first, then start next year.');
+    const people = await store.listParticipants(group.groupId);
+    const nameOf = (id) => people.find((p) => p.participantId === id)?.name.toLowerCase();
+    const lastYear = Object.entries(group.assignments)
+      .map(([giver, recipient]) => [nameOf(giver), nameOf(recipient)])
+      .filter(([a, b]) => a && b);
+
+    const exchangeDate = plusYear(group.exchangeDate);
+    const groupId = newId(8);
+    const adminSecret = newSecret();
+    const next = {
+      groupId,
+      name: nextYearName(group.name),
+      organizerName: group.organizerName,
+      exchangeDate,
+      budget: group.budget,
+      currency: group.currency,
+      adminHash: hashSecret(adminSecret),
+      joinCode: newId(6),
+      status: 'open',
+      exclusions: [],
+      lastYear,
+      assignments: {},
+      changedAt: {},
+      shape: null,
+      drawnAt: null,
+      createdAt: now(),
+      expiresAt: expiryFor(exchangeDate),
+    };
+    await store.createGroup(next);
+    return {
+      status: 201,
+      body: { groupId, joinCode: next.joinCode, adminToken: makeToken(groupId, 'admin', adminSecret), name: next.name },
+    };
   }
 
   // Swap day: everyone learns who their Santa was. Can't be undone, and the
@@ -716,6 +780,7 @@ export function createApi(store, { rng = Math.random, now = () => Date.now(), id
     ['POST', /^\/api\/admin\/rules\/delete$/, deleteRule],
     ['POST', /^\/api\/admin\/draw$/, runDraw],
     ['POST', /^\/api\/admin\/reveal$/, revealRoute],
+    ['POST', /^\/api\/admin\/next$/, nextYearRoute],
     ['POST', /^\/api\/admin\/people\/([\w-]+)\/remove$/, removePersonRoute],
   ];
 

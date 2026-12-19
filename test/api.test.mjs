@@ -649,3 +649,66 @@ test('wishlist ideas keep one line per item', async () => {
   assert.equal(res.source, 'wishlist');
   assert.deepEqual(res.ideas.slice(0, 2).map((i) => i.title), ['Sketchbook', 'Watercolours']);
 });
+
+test('next year: a new group where nobody draws the person they had', async () => {
+  const { store, call } = setup();
+  const names = ['Asha', 'Kabir', 'Meera', 'Rohan', 'Zoya'];
+  const created = await call('POST', '/api/groups', {
+    body: { name: 'Hostel B wing 2026', organizerName: 'Asha', exchangeDate: SWAP_DAY, budget: 500 },
+  });
+  const { groupId, joinCode, adminToken } = created.body;
+  for (const name of names) {
+    await call('POST', `/api/groups/${groupId}/join`, { body: { code: joinCode, name } });
+  }
+  const early = await call('POST', '/api/admin/next', { token: adminToken });
+  assert.equal(early.status, 409);
+  await call('POST', '/api/admin/draw', { token: adminToken });
+  await call('POST', '/api/admin/reveal', { token: adminToken });
+
+  const old = await store.getGroup(groupId);
+  const oldPeople = await store.listParticipants(groupId);
+  const nameOf = (id) => oldPeople.find((p) => p.participantId === id).name;
+  const lastPairs = new Set(Object.entries(old.assignments).map(([g, r]) => `${nameOf(g)}>${nameOf(r)}`));
+
+  const next = await call('POST', '/api/admin/next', { token: adminToken });
+  assert.equal(next.status, 201);
+  assert.equal(next.body.name, 'Hostel B wing 2027');
+  const admin = await call('GET', '/api/admin', { token: next.body.adminToken });
+  assert.equal(admin.body.group.lastYear, 5);
+  assert.equal(admin.body.group.budget, 500);
+  assert.equal(admin.body.group.exchangeDate.slice(0, 4), String(Number(SWAP_DAY.slice(0, 4)) + 1));
+
+  // Everyone rejoins (one with different capitals); run many draws, never a repeat.
+  for (const name of names) {
+    await call('POST', `/api/groups/${next.body.groupId}/join`, {
+      body: { code: next.body.joinCode, name: name === 'Kabir' ? 'kabir' : name },
+    });
+  }
+  for (let i = 0; i < 25; i++) {
+    const res = await call('POST', '/api/admin/draw', { token: next.body.adminToken, body: { redraw: true } });
+    assert.equal(res.status, 200);
+    assert.equal(res.body.repeats, false);
+    const g = await store.getGroup(next.body.groupId);
+    const people = await store.listParticipants(next.body.groupId);
+    const nm = (id) => people.find((p) => p.participantId === id).name;
+    for (const [giver, recipient] of Object.entries(g.assignments)) {
+      const key = `${nm(giver)}>${nm(recipient)}`.replace('kabir', 'Kabir');
+      assert.ok(!lastPairs.has(key), `repeat: ${key}`);
+    }
+  }
+});
+
+test('next year: with too few people, the draw still happens and says so', async () => {
+  const { call } = setup();
+  const { adminToken } = await groupWith(call, ['Asha', 'Kabir', 'Meera']);
+  await call('POST', '/api/admin/draw', { token: adminToken });
+  await call('POST', '/api/admin/reveal', { token: adminToken });
+  const next = await call('POST', '/api/admin/next', { token: adminToken });
+  for (const name of ['Asha', 'Kabir', 'Meera']) {
+    await call('POST', `/api/groups/${next.body.groupId}/join`, { body: { code: next.body.joinCode, name } });
+  }
+  // Three people in one loop last year: the only other loop is the reverse, which is allowed.
+  const res = await call('POST', '/api/admin/draw', { token: next.body.adminToken });
+  assert.equal(res.status, 200);
+  assert.equal(typeof res.body.repeats, 'boolean');
+});

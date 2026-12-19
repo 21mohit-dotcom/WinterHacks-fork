@@ -1,5 +1,5 @@
-import { drawWrapped, wrappedBlob } from './wrapped.js?v=16';
-import { jingle, wireSoundToggle } from './sound.js?v=16';
+import { drawWrapped, wrappedBlob } from './wrapped.js?v=17';
+import { jingle, wireSoundToggle } from './sound.js?v=17';
 // Secret Santa, Sorted: the web app. No framework and no build step.
 // Pages live in the URL hash, so private links never reach server logs:
 //   #/                     start page
@@ -1492,7 +1492,13 @@ async function renderAdmin(token, { quiet = false } = {}) {
              ${group.gifts ? `<p class="gift-totals">${group.gifts.sent} of ${people.length} ${people.length === 1 ? 'gift' : 'gifts'} sent, ${group.gifts.arrived} arrived.</p>` : ''}
              ${guessTallyHtml(data.reveal.guesses)}
              <h3 class="loop-title">Who gave to whom</h3>
-             ${loopsHtml(data.reveal.loops)}`
+             ${loopsHtml(data.reveal.loops)}
+             <div class="next-year">
+               <h3>Do it again next year</h3>
+               <p class="panel-intro">Start a new group with the same budget and swap day a year on. When you draw names, nobody gets the person they had this year.</p>
+               <p class="form-error" id="next-error" role="alert"></p>
+               <div class="btn-row"><button type="button" class="btn btn-primary" id="next-year">Start next year's group</button></div>
+             </div>`
           : drawn
           ? `<h2>Names are drawn</h2>
              <p class="panel-intro">${opened} of ${people.length} ${people.length === 1 ? 'person has' : 'people have'} opened their envelope.</p>
@@ -1512,6 +1518,11 @@ async function renderAdmin(token, { quiet = false } = {}) {
              <p class="hint">Reveal on swap day, once gifts are opened. Everyone then sees who drew them.</p>`
           : `<h2>Draw names</h2>
              <p class="panel-intro">When everyone has joined, draw names. Each person opens their own envelope to see who they're buying for. You won't see the pairs, and neither will anyone else.</p>
+             ${
+               group.lastYear
+                 ? `<p class="last-year">This group remembers last year. Anyone who rejoins with the same name won't draw the person they had last time.</p>`
+                 : ''
+             }
              <p class="form-error" id="draw-error" role="alert"></p>
              <div class="btn-row">
                <button type="button" class="btn btn-primary" id="draw" ${people.length < 3 ? 'disabled' : ''}>
@@ -1607,8 +1618,12 @@ async function renderAdmin(token, { quiet = false } = {}) {
       const error = app.querySelector('#draw-error');
       error.textContent = '';
       try {
-        await api('/admin/draw', { method: 'POST', token, body: {} });
-        toast('Names drawn. Everyone can open their envelope now.');
+        const res = await api('/admin/draw', { method: 'POST', token, body: {} });
+        toast(
+          res.repeats
+            ? "Names drawn. With this few people, someone has the same person as last year."
+            : 'Names drawn. Everyone can open their envelope now.',
+        );
         refresh();
       } catch (err) {
         error.textContent = err.message;
@@ -1647,6 +1662,20 @@ async function renderAdmin(token, { quiet = false } = {}) {
       toast(err.message);
     }
   });
+
+  const nextButton = app.querySelector('#next-year');
+  nextButton?.addEventListener('click', () =>
+    busy(nextButton, 'Starting…', async () => {
+      try {
+        const res = await api('/admin/next', { method: 'POST', token, body: {} });
+        saved.put(res.groupId, { groupName: res.name, admin: res.adminToken });
+        flash.set('santa.created');
+        location.hash = `#/admin/${res.adminToken}`;
+      } catch (err) {
+        app.querySelector('#next-error').textContent = err.message;
+      }
+    }),
+  );
 
   // Keep the list fresh as friends join and open envelopes.
   const signature = (d) => JSON.stringify([d.people, d.rules, d.group.status, d.group.gifts, d.reveal]);

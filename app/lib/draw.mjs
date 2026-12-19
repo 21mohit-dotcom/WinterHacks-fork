@@ -12,11 +12,13 @@ export class DrawError extends Error {
   }
 }
 
+// Each exclusion keeps two people apart both ways, unless its third item is
+// true: then only the first may not give to the second (last year's pairs).
 export function buildBlocked(exclusions = []) {
   const blocked = new Set();
-  for (const [a, b] of exclusions) {
+  for (const [a, b, oneWay] of exclusions) {
     blocked.add(`${a}>${b}`);
-    blocked.add(`${b}>${a}`);
+    if (!oneWay) blocked.add(`${b}>${a}`);
   }
   return blocked;
 }
@@ -76,19 +78,20 @@ function loopToAssignments(loop) {
 function findSingleLoop(ids, blocked, rng, budget = 20000, timeLimitMs = 250) {
   const order = shuffle(ids, rng);
   const n = order.length;
-  // Rules are symmetric, so "i may give to j" is the same as "j may give
-  // to i": one neighbour list serves both directions.
-  const neighbours = order.map((g, i) => order.flatMap((r, j) => (canGive(g, r, blocked) ? [j] : [])));
-  const closesLoop = new Set(neighbours[0]); // who may give back to the start
+  // Most rules work both ways, but last year's pairs only block one
+  // direction, so keep who each person may give to and who may give to them.
+  const gives = order.map((g) => order.flatMap((r, j) => (canGive(g, r, blocked) ? [j] : [])));
+  const getsFrom = order.map((r) => order.flatMap((g, i) => (canGive(g, r, blocked) ? [i] : [])));
+  const closesLoop = new Set(getsFrom[0]); // who may give back to the start
   const used = new Uint8Array(n);
-  const free = neighbours.map((list) => list.length); // unused neighbours, kept up to date
+  const free = gives.map((list) => list.length); // unused people each could give to, kept up to date
   const take = (v) => {
     used[v] = 1;
-    for (const u of neighbours[v]) free[u]--;
+    for (const u of getsFrom[v]) free[u]--;
   };
   const release = (v) => {
     used[v] = 0;
-    for (const u of neighbours[v]) free[u]++;
+    for (const u of getsFrom[v]) free[u]++;
   };
 
   const path = [0];
@@ -105,7 +108,7 @@ function findSingleLoop(ids, blocked, rng, budget = 20000, timeLimitMs = 250) {
     const current = path[path.length - 1];
     if (path.length === n) return closesLoop.has(current);
 
-    const options = neighbours[current].filter((v) => !used[v]);
+    const options = gives[current].filter((v) => !used[v]);
     options.sort((a, b) => free[a] - free[b]); // stable: ties keep the shuffled order
 
     for (const next of options) {
