@@ -97,8 +97,8 @@ function pine(x, ground, height) {
 }
 
 function buildSky() {
-  const W = window.innerWidth;
-  const H = window.innerHeight;
+  const W = sky.clientWidth || document.documentElement.clientWidth;
+  const H = sky.clientHeight || document.documentElement.clientHeight;
   const svg = svgEl('svg', { width: W, height: H, viewBox: `0 0 ${W} ${H}` });
 
   const defs = svgEl('defs');
@@ -163,16 +163,22 @@ function buildSky() {
 
 // ---- Wiring --------------------------------------------------------------------
 
+// Rebuild when the visible area changes size, including when a scrollbar
+// appears or goes away (the sky is fixed to exactly that area).
 let resizeTimer = 0;
+let builtFor = '';
 function rebuild() {
+  const size = `${sky.clientWidth}x${sky.clientHeight}`;
+  if (size === builtFor) return;
+  builtFor = size;
   buildSky();
   buildGarland();
 }
 rebuild();
-window.addEventListener('resize', () => {
+new ResizeObserver(() => {
   clearTimeout(resizeTimer);
-  resizeTimer = setTimeout(rebuild, 150);
-});
+  resizeTimer = setTimeout(rebuild, 100);
+}).observe(sky);
 
 // Bulbs near the pointer glow brighter.
 let queued = false;

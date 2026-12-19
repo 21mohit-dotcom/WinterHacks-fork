@@ -393,13 +393,17 @@ function makeFlake(anywhere) {
   };
 }
 
+// Size the drawing to the canvas as it's actually shown: the window minus
+// any scrollbars. Sizing it to the whole window would stretch everything a
+// few percent and leave the snow floating above what it sits on.
 function resize() {
   const dpr = Math.min(2, window.devicePixelRatio || 1);
-  W = window.innerWidth;
-  H = window.innerHeight;
+  const shown = canvas.getBoundingClientRect();
+  W = shown.width || document.documentElement.clientWidth;
+  H = shown.height || document.documentElement.clientHeight;
   canvas.width = Math.round(W * dpr);
   canvas.height = Math.round(H * dpr);
-  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  ctx.setTransform(canvas.width / W, 0, 0, canvas.height / H, 0, 0);
   const n = Math.max(8, Math.round(W / CELL));
   ground = ground.length ? resample(ground, n) : seed(n, GROUND_MAX * 0.6);
   const want = Math.round(Math.min(150, Math.max(40, (W * H) / 9000)));
@@ -676,6 +680,8 @@ function scheduleStill() {
 resize();
 collect();
 window.addEventListener('resize', resize);
+// Scrollbars come and go as pages change length, without a resize event.
+new ResizeObserver(resize).observe(canvas);
 window.addEventListener('scroll', scheduleStill, { passive: true });
 new MutationObserver(() => scheduleCollect()).observe(document.getElementById('app'), {
   childList: true,
