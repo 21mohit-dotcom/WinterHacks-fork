@@ -500,6 +500,11 @@ main.wide { max-width: 64rem; }
   border-top: 1px solid var(--rule);
 }
 
+/* Small actions */
+.head-actions { margin-top: 18px; }
+.btn-small { min-height: 40px; padding: 6px 14px; font-size: 0.9375rem; }
+.label-fields a { color: var(--link); font-weight: 700; overflow-wrap: anywhere; }
+
 /* The reveal */
 .reveal { border-color: var(--brass); }
 .reveal h2 { font-size: 1.25rem; color: var(--muted); }

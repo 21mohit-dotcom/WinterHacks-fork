@@ -70,6 +70,94 @@ function shippingHint(me, recipient, exchangeDate) {
   return `${recipient.name} is in ${to} and you're in ${from}. Courier it as soon as you can, or send something digital.`;
 }
 
+// Escape text, turning http(s) links into real links that open in a new
+// tab. Everything else stays plain text.
+function linkify(raw) {
+  const text = String(raw ?? '');
+  const pattern = /https?:\/\/[^\s<>"']+/g;
+  let out = '';
+  let last = 0;
+  for (const match of text.matchAll(pattern)) {
+    let url = match[0];
+    const trail = url.match(/[.,;:!?)\]]+$/);
+    if (trail) url = url.slice(0, -trail[0].length);
+    let shown = url.replace(/^https?:\/\/(www\.)?/, '');
+    if (shown.length > 42) shown = `${shown.slice(0, 40)}…`;
+    out += esc(text.slice(last, match.index));
+    out += `<a href="${esc(url)}" target="_blank" rel="noopener noreferrer">${esc(shown)}</a>`;
+    last = match.index + url.length;
+  }
+  return out + esc(text.slice(last));
+}
+
+// A calendar file for swap day, made in the browser. Event titles never
+// name anyone, in case the calendar is shared.
+function calendarFile(group, shipBy) {
+  const day = (iso) => iso.replaceAll('-', '');
+  const nextDay = (iso) => {
+    const d = parseDay(iso);
+    d.setDate(d.getDate() + 1);
+    return toIso(d);
+  };
+  const stamp = new Date().toISOString().replace(/[-:]/g, '').replace(/\.\d+/, '');
+  const clean = (value) => String(value).replace(/[\\;,]/g, (c) => `\\${c}`).replace(/\r?\n/g, ' ');
+  const event = (iso, summary, description, uid) => [
+    'BEGIN:VEVENT',
+    `UID:${uid}@secret-santa-sorted`,
+    `DTSTAMP:${stamp}`,
+    `DTSTART;VALUE=DATE:${day(iso)}`,
+    `DTEND;VALUE=DATE:${day(nextDay(iso))}`,
+    `SUMMARY:${clean(summary)}`,
+    `DESCRIPTION:${clean(description)}`,
+    'BEGIN:VALARM',
+    'ACTION:DISPLAY',
+    `DESCRIPTION:${clean(summary)}`,
+    'TRIGGER:-PT15H',
+    'END:VALARM',
+    'END:VEVENT',
+  ];
+  const lines = [
+    'BEGIN:VCALENDAR',
+    'VERSION:2.0',
+    'PRODID:-//Secret Santa Sorted//EN',
+    'CALSCALE:GREGORIAN',
+    ...event(group.exchangeDate, `Secret Santa: ${group.name}`, `Gift swap day. Budget ${money(group.budget, group.currency)}.`, `swap-${day(group.exchangeDate)}`),
+    ...(shipBy
+      ? event(shipBy, `Post your Secret Santa gift (${group.name})`, 'Courier it today so it arrives before swap day.', `ship-${day(shipBy)}`)
+      : []),
+    'END:VCALENDAR',
+  ];
+  return new Blob([lines.join('\r\n')], { type: 'text/calendar' });
+}
+
+function downloadCalendar(group, shipBy) {
+  const url = URL.createObjectURL(calendarFile(group, shipBy));
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = 'secret-santa.ics';
+  document.body.append(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+// The day to courier a gift by, when giver and receiver are in different cities.
+function shipByIso(me, recipient, exchangeDate) {
+  const from = (me.city || '').trim().toLowerCase();
+  const to = (recipient?.city || '').trim().toLowerCase();
+  if (!from || !to || from === to) return null;
+  const d = parseDay(exchangeDate);
+  d.setDate(d.getDate() - 5);
+  return d >= startOfToday() ? toIso(d) : null;
+}
+
+function sendToSelfHtml(link, groupName) {
+  const message = `My private Secret Santa link for "${groupName}". Don't share it: it shows who I'm buying for. ${link}`;
+  return `
+    <a class="btn btn-quiet" href="https://wa.me/?text=${encodeURIComponent(message)}" target="_blank" rel="noopener noreferrer">Send to myself on WhatsApp</a>
+    <a class="btn btn-quiet" href="mailto:?subject=${encodeURIComponent(`My Secret Santa link: ${groupName}`)}&body=${encodeURIComponent(message)}">Email it to myself</a>`;
+}
+
 const listNames = (names) =>
   names.length <= 2 ? names.join(' and ') : `${names.slice(0, -1).join(', ')} and ${names[names.length - 1]}`;
 
@@ -271,7 +359,7 @@ function envelopeHtml({ forName, stamp, state, cover = '', label = '' }) {
 
 function labelHtml(recipient, group) {
   const wishlist = recipient.wishlist
-    ? `<dd class="multiline">${esc(recipient.wishlist)}</dd>`
+    ? `<dd class="multiline">${linkify(recipient.wishlist)}</dd>`
     : `<dd class="empty">${esc(recipient.name)} hasn't added a wishlist yet. Check back closer to the day.</dd>`;
   return `
     <div class="postmark" aria-hidden="true">${esc(shortDay(group.exchangeDate))}<small>${esc(recipient.city || 'Santa')}</small></div>
@@ -281,7 +369,7 @@ function labelHtml(recipient, group) {
       ${recipient.city ? `<div><dt>City</dt><dd>${esc(recipient.city)}</dd></div>` : ''}
       <div><dt>Budget</dt><dd>${esc(money(group.budget, group.currency))}</dd></div>
       <div><dt>Wishlist</dt>${wishlist}</div>
-      ${recipient.notes ? `<div><dt>Delivery note</dt><dd class="multiline">${esc(recipient.notes)}</dd></div>` : ''}
+      ${recipient.notes ? `<div><dt>Delivery note</dt><dd class="multiline">${linkify(recipient.notes)}</dd></div>` : ''}
     </dl>`;
 }
 
@@ -839,6 +927,9 @@ async function renderMe(token, { quiet = false } = {}) {
     <header class="page-head">
       <h1>${esc(group.name)}</h1>
       ${factsHtml(group)}
+      <div class="btn-row head-actions">
+        <button type="button" class="btn btn-quiet btn-small" id="add-calendar">Add swap day to my calendar</button>
+      </div>
     </header>
 
     ${
@@ -846,7 +937,10 @@ async function renderMe(token, { quiet = false } = {}) {
         ? `<section class="callout">
              <h2>You're in, ${esc(me.name)}</h2>
              <p>This page is your private link. It's saved on this device, but copy it somewhere safe in case you switch phones.</p>
-             <button type="button" class="btn" data-copy="${esc(link)}" data-copy-msg="Private link copied.">Copy my private link</button>
+             <div class="btn-row">
+               <button type="button" class="btn" data-copy="${esc(link)}" data-copy-msg="Private link copied.">Copy my private link</button>
+               ${sendToSelfHtml(link, group.name)}
+             </div>
            </section>`
         : ''
     }
@@ -891,8 +985,15 @@ async function renderMe(token, { quiet = false } = {}) {
                <input type="text" readonly value="${esc(link)}" aria-label="Your private link">
                <button type="button" class="btn" data-copy="${esc(link)}" data-copy-msg="Private link copied.">Copy</button>
              </div>
+             <div class="btn-row">${sendToSelfHtml(link, group.name)}</div>
            </section>`
     }`);
+
+  app.querySelector('#add-calendar').addEventListener('click', () => {
+    const shipBy = current.draw ? shipByIso(current.me, current.draw.recipient, group.exchangeDate) : null;
+    downloadCalendar(group, shipBy);
+    toast(shipBy ? 'Calendar file saved, with a reminder to post your gift.' : 'Calendar file saved.');
+  });
 
   wireCopy();
 
