@@ -70,15 +70,55 @@ body::before {
   background: var(--stripe);
 }
 
-/* The pointer's light sits behind the page; the snow falls in front of it,
-   so it can settle on words, but takes no clicks (see snow.js). */
+/* The pointer's light and the night sky sit behind the page; the snow falls
+   in front of it, so it can settle on words, but takes no clicks (see
+   snow.js and holiday.js). */
 .snow,
-.glow {
+.glow,
+.sky {
   position: fixed;
   z-index: 0;
   pointer-events: none;
 }
 .snow { inset: 0; z-index: 3; width: 100%; height: 100%; }
+.sky { inset: 0; overflow: hidden; }
+.sky svg { display: block; }
+.star { fill: #dfe8ff; opacity: 0.75; }
+.star.twinkle { animation: twinkle var(--t, 3s) ease-in-out var(--d, 0s) infinite alternate; }
+.moon { fill: #f6efcf; }
+.pines-back .pine { fill: #0f1d40; }
+.pines-back .pine-snow { fill: #8ea3c7; opacity: 0.22; }
+.pines-front .pine { fill: #081129; }
+.pines-front .pine-snow { fill: #b9c9e4; opacity: 0.36; }
+
+/* A string of lights hanging under the airmail stripe. */
+.garland {
+  position: absolute;
+  top: 6px;
+  left: 0;
+  z-index: 2;
+  width: 100%;
+  height: 52px;
+  pointer-events: none;
+}
+.garland svg { display: block; overflow: visible; }
+.garland-wire { fill: none; stroke: #33466e; stroke-width: 1.6; }
+.bulb-cap { fill: #55658a; }
+.bulb-glass {
+  fill: var(--c);
+  filter: drop-shadow(0 0 3px var(--c)) drop-shadow(0 0 9px var(--c));
+  animation: twinkle var(--t, 3s) ease-in-out var(--d, 0s) infinite alternate;
+}
+.bulb-shine { fill: #fff; opacity: 0.55; }
+.bulb.lit .bulb-glass {
+  animation: none;
+  opacity: 1;
+  filter: drop-shadow(0 0 5px var(--c)) drop-shadow(0 0 18px var(--c)) drop-shadow(0 0 30px var(--c));
+}
+@keyframes twinkle {
+  from { opacity: 1; }
+  to { opacity: 0.35; }
+}
 .glow {
   top: 0;
   left: 0;
@@ -124,7 +164,7 @@ a { color: var(--link); }
   width: 100%;
   max-width: 64rem;
   margin: 0 auto;
-  padding: 18px 20px 0;
+  padding: 50px 20px 0; /* room for the string of lights */
 }
 
 .brand {
