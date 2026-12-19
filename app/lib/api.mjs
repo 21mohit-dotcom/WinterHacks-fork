@@ -1,0 +1,489 @@
+// The JSON API. Framework-free: takes { method, path, headers, query, rawBody }
+// and returns { status, body }. The Lambda handler and the local dev server
+// both call this.
+//
+// The organizer can manage the group but can never read the draw. Each person
+// can read exactly one assignment: their own.
+import { draw, addPerson, removePerson, repairAfterRule, DrawError } from './draw.mjs';
+import { newId, newSecret, hashSecret, makeToken, parseToken, secretMatches } from './tokens.mjs';
+import { ConflictError, GoneError } from './store.mjs';
+
+const MAX_PEOPLE = 150;
+const DAY_MS = 86_400_000;
+const CURRENCIES = ['INR', 'USD', 'EUR', 'GBP'];
+
+class HttpError extends Error {
+  constructor(status, message, extra = {}) {
+    super(message);
+    this.status = status;
+    this.extra = extra;
+  }
+}
+
+function text(value, { max, required = false, missing, label }) {
+  if (value === undefined || value === null) value = '';
+  if (typeof value !== 'string') throw new HttpError(400, `${label} must be text.`);
+  const v = value.trim();
+  if (required && !v) throw new HttpError(400, missing);
+  if (v.length > max) throw new HttpError(400, `${label} can be at most ${max} characters.`);
+  return v;
+}
+
+function isoDate(value, nowMs) {
+  if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(value) || Number.isNaN(Date.parse(value))) {
+    throw new HttpError(400, 'Pick the date you will swap gifts.');
+  }
+  // A day of slack either side covers every time zone.
+  if (Date.parse(value) < nowMs - 2 * DAY_MS) {
+    throw new HttpError(400, 'Pick a swap day that is today or later.');
+  }
+  return value;
+}
+
+function budget(value) {
+  if (value === null || value === undefined || value === '') {
+    throw new HttpError(400, 'Set a budget as a whole number, up to 100000.');
+  }
+  const n = Number(value);
+  if (!Number.isInteger(n) || n < 0 || n > 100_000) {
+    throw new HttpError(400, 'Set a budget as a whole number, up to 100000.');
+  }
+  return n;
+}
+
+function parseBody(raw) {
+  if (!raw) return {};
+  try {
+    const parsed = JSON.parse(raw);
+    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) return parsed;
+  } catch {
+    /* fall through */
+  }
+  throw new HttpError(400, 'Request body must be a JSON object.');
+}
+
+function bearer(headers = {}) {
+  const value = headers.authorization || headers.Authorization || '';
+  return value.startsWith('Bearer ') ? value.slice(7).trim() : '';
+}
+
+// Groups and their people expire 45 days after the exchange (DynamoDB TTL).
+const expiryFor = (exchangeDate) => Math.floor((Date.parse(exchangeDate) + 45 * DAY_MS) / 1000);
+
+const listNames = (names) =>
+  names.length <= 1 ? names.join('') : `${names.slice(0, -1).join(', ')} and ${names[names.length - 1]}`;
+
+export function createApi(store, { rng = Math.random, now = () => Date.now() } = {}) {
+  async function withRetry(fn, attempts = 3) {
+    for (let i = 1; ; i++) {
+      try {
+        return await fn();
+      } catch (err) {
+        if (!(err instanceof ConflictError) || i >= attempts) throw err;
+      }
+    }
+  }
+
+  async function asAdmin(req) {
+    const token = parseToken(bearer(req.headers));
+    const invalid = new HttpError(401, 'This organizer link is not valid. Check you copied all of it.');
+    if (!token || token.who !== 'admin') throw invalid;
+    const group = await store.getGroup(token.groupId);
+    if (!group || !secretMatches(token.secret, group.adminHash)) throw invalid;
+    return group;
+  }
+
+  async function asParticipant(req) {
+    const token = parseToken(bearer(req.headers));
+    const invalid = new HttpError(401, 'This private link is not valid. Check you copied all of it.');
+    if (!token || token.who === 'admin') throw invalid;
+    const [group, me] = await Promise.all([
+      store.getGroup(token.groupId),
+      store.getParticipant(token.groupId, token.who),
+    ]);
+    if (!group || !me || !secretMatches(token.secret, me.tokenHash)) throw invalid;
+    if (!me.active) throw new HttpError(410, 'The organizer removed you from this group.');
+    return { group, me };
+  }
+
+  async function activePeople(groupId) {
+    const people = await store.listParticipants(groupId);
+    return people.filter((p) => p.active).sort((a, b) => a.joinedAt - b.joinedAt);
+  }
+
+  const publicGroup = (group, active) => ({
+    name: group.name,
+    budget: group.budget,
+    currency: group.currency,
+    exchangeDate: group.exchangeDate,
+    organizerName: group.organizerName,
+    status: group.status,
+    peopleCount: active.length,
+  });
+
+  // Turn the draw engine's proof of impossibility into a sentence an
+  // organizer can act on.
+  function drawProblem(err, people, prefix, advice) {
+    if (err.code === 'NEED_THREE') return new HttpError(400, err.message);
+    const nameOf = (id) => people.find((p) => p.participantId === id)?.name;
+    const stuck = (err.detail?.stuck || []).map(nameOf).filter(Boolean);
+    const options = (err.detail?.options || []).map(nameOf).filter(Boolean);
+
+    let why = '';
+    if (stuck.length === 1) {
+      why = ` ${stuck[0]} would have nobody they're allowed to draw.`;
+    } else if (stuck.length > 1) {
+      const pool = options.length ? listNames(options) : 'nobody';
+      why = ` Between them, ${listNames(stuck)} could only draw ${pool}, so someone would be left without a name.`;
+    }
+    const fix = advice ?? (stuck.length ? ' Remove a rule that involves one of them.' : ' Remove a rule and try again.');
+    return new HttpError(422, `${prefix}${why}${fix}`, { stuck, options });
+  }
+
+  const markChanged = (changedAt, givers) => {
+    const next = { ...changedAt };
+    for (const g of givers) next[g] = now();
+    return next;
+  };
+
+  // ---- Routes -------------------------------------------------------------
+
+  async function createGroup({ body }) {
+    const name = text(body.name, { max: 60, required: true, missing: 'Give your group a name.', label: 'Group name' });
+    const organizerName = text(body.organizerName, {
+      max: 40,
+      required: true,
+      missing: 'Enter your name so friends know who invited them.',
+      label: 'Your name',
+    });
+    const exchangeDate = isoDate(body.exchangeDate, now());
+    const amount = budget(body.budget);
+    const currency = CURRENCIES.includes(body.currency) ? body.currency : 'INR';
+
+    const groupId = newId(8);
+    const adminSecret = newSecret();
+    const group = {
+      groupId,
+      name,
+      organizerName,
+      exchangeDate,
+      budget: amount,
+      currency,
+      adminHash: hashSecret(adminSecret),
+      joinCode: newId(6),
+      status: 'open',
+      exclusions: [],
+      assignments: {},
+      changedAt: {},
+      shape: null,
+      drawnAt: null,
+      createdAt: now(),
+      expiresAt: expiryFor(exchangeDate),
+    };
+    await store.createGroup(group);
+    return {
+      status: 201,
+      body: { groupId, joinCode: group.joinCode, adminToken: makeToken(groupId, 'admin', adminSecret) },
+    };
+  }
+
+  async function getInvite({ params, query }) {
+    const group = await store.getGroup(params[0]);
+    if (!group || query.code !== group.joinCode) {
+      throw new HttpError(404, 'This invite link is not valid. Ask your organizer to send it again.');
+    }
+    return { status: 200, body: { group: publicGroup(group, await activePeople(group.groupId)) } };
+  }
+
+  async function join({ params, body }) {
+    const name = text(body.name, { max: 40, required: true, missing: 'Enter your name.', label: 'Name' });
+    const city = text(body.city, { max: 40, label: 'City' });
+    const wishlist = text(body.wishlist, { max: 1000, label: 'Wishlist' });
+    const notes = text(body.notes, { max: 500, label: 'Note for your Santa' });
+
+    return withRetry(async () => {
+      const group = await store.getGroup(params[0]);
+      if (!group || body.code !== group.joinCode) {
+        throw new HttpError(404, 'This invite link is not valid. Ask your organizer to send it again.');
+      }
+      const people = await activePeople(group.groupId);
+      if (people.length >= MAX_PEOPLE) throw new HttpError(400, `This group is full (${MAX_PEOPLE} people).`);
+      if (people.some((p) => p.name.toLowerCase() === name.toLowerCase())) {
+        throw new HttpError(
+          409,
+          `Someone called ${name} has already joined. Add a surname or initial so your organizer can tell you apart.`,
+        );
+      }
+
+      const participantId = newId(6);
+      const secret = newSecret();
+      const me = {
+        groupId: group.groupId,
+        participantId,
+        name,
+        city,
+        wishlist,
+        notes,
+        tokenHash: hashSecret(secret),
+        active: true,
+        joinedAt: now(),
+        openedAt: null,
+        seenChangeAt: null,
+        expiresAt: group.expiresAt,
+      };
+
+      let next = group;
+      if (group.status === 'drawn') {
+        // Late arrival: splice them into the existing loop.
+        const result = addPerson(group.assignments, participantId, group.exclusions, rng);
+        next = { ...group, assignments: result.assignments, changedAt: markChanged(group.changedAt, result.changed) };
+      }
+      // Committing the group (even unchanged) bumps its version, so a draw
+      // that started before this join retries and includes the newcomer.
+      await store.commit({ group: next, expectedVersion: group.version, participants: [me] });
+      return { status: 201, body: { participantId, token: makeToken(group.groupId, participantId, secret) } };
+    });
+  }
+
+  async function getMe(req) {
+    const { group, me } = await asParticipant(req);
+    const people = await activePeople(group.groupId);
+
+    let myDraw = null;
+    if (group.status === 'drawn') {
+      const recipient = people.find((p) => p.participantId === group.assignments[me.participantId]);
+      if (recipient) {
+        const changed = group.changedAt?.[me.participantId];
+        myDraw = {
+          recipient: {
+            name: recipient.name,
+            city: recipient.city,
+            wishlist: recipient.wishlist,
+            notes: recipient.notes,
+          },
+          updated: Boolean(changed && me.openedAt && (!me.seenChangeAt || me.seenChangeAt < changed)),
+        };
+      }
+    }
+
+    return {
+      status: 200,
+      body: {
+        group: publicGroup(group, people),
+        people: people.map((p) => p.name),
+        me: {
+          name: me.name,
+          city: me.city,
+          wishlist: me.wishlist,
+          notes: me.notes,
+          opened: Boolean(me.openedAt),
+        },
+        draw: myDraw,
+      },
+    };
+  }
+
+  async function updateMe(req) {
+    const { me } = await asParticipant(req);
+    const { body } = req;
+    const fields = {};
+    if (body.city !== undefined) fields.city = text(body.city, { max: 40, label: 'City' });
+    if (body.wishlist !== undefined) fields.wishlist = text(body.wishlist, { max: 1000, label: 'Wishlist' });
+    if (body.notes !== undefined) fields.notes = text(body.notes, { max: 500, label: 'Note for your Santa' });
+    if (Object.keys(fields).length) await store.updateParticipant(me.groupId, me.participantId, fields);
+    return { status: 200, body: { ok: true } };
+  }
+
+  async function markOpened(req) {
+    const { me } = await asParticipant(req);
+    await store.updateParticipant(me.groupId, me.participantId, {
+      openedAt: me.openedAt || now(),
+      seenChangeAt: now(),
+    });
+    return { status: 200, body: { ok: true } };
+  }
+
+  async function getAdmin(req) {
+    const group = await asAdmin(req);
+    const people = await activePeople(group.groupId);
+    return {
+      status: 200,
+      body: {
+        group: {
+          ...publicGroup(group, people),
+          groupId: group.groupId,
+          joinCode: group.joinCode,
+          drawnAt: group.drawnAt,
+          shape: group.shape,
+        },
+        people: people.map((p) => ({
+          id: p.participantId,
+          name: p.name,
+          city: p.city,
+          hasWishlist: Boolean(p.wishlist),
+          opened: Boolean(p.openedAt),
+        })),
+        rules: group.exclusions,
+      },
+    };
+  }
+
+  async function addRule(req) {
+    return withRetry(async () => {
+      const group = await asAdmin(req);
+      const people = await activePeople(group.groupId);
+      const ids = people.map((p) => p.participantId);
+      const { a, b } = req.body;
+      if (!ids.includes(a) || !ids.includes(b)) throw new HttpError(400, 'Pick two people from the group.');
+      if (a === b) throw new HttpError(400, 'Pick two different people.');
+      if (group.exclusions.some(([x, y]) => (x === a && y === b) || (x === b && y === a))) {
+        throw new HttpError(409, 'That rule already exists.');
+      }
+      const exclusions = [...group.exclusions, [a, b]];
+      const nameOf = (id) => people.find((p) => p.participantId === id).name;
+      const prefix = `Can't keep ${nameOf(a)} and ${nameOf(b)} apart: there would be no valid draw.`;
+      const advice =
+        ids.length <= 3
+          ? ' With only 3 people, everyone has to be allowed to draw everyone. Invite more people first.'
+          : ' Remove another rule first, or invite more people.';
+
+      let next = { ...group, exclusions };
+      try {
+        if (group.status === 'drawn') {
+          const result = repairAfterRule(group.assignments, exclusions, rng);
+          next = { ...next, assignments: result.assignments, changedAt: markChanged(group.changedAt, result.changed) };
+        } else if (ids.length >= 3) {
+          draw(ids, exclusions, rng); // feasibility check only
+        }
+      } catch (err) {
+        if (err instanceof DrawError) throw drawProblem(err, people, prefix, advice);
+        throw err;
+      }
+      await store.commit({ group: next, expectedVersion: group.version });
+      // Same answer whether or not any envelope changed. Otherwise an
+      // organizer could add "keep A and B apart" just to learn if A drew B.
+      return { status: 200, body: { ok: true } };
+    });
+  }
+
+  async function deleteRule(req) {
+    return withRetry(async () => {
+      const group = await asAdmin(req);
+      const { a, b } = req.body;
+      const exclusions = group.exclusions.filter(([x, y]) => !((x === a && y === b) || (x === b && y === a)));
+      await store.commit({ group: { ...group, exclusions }, expectedVersion: group.version });
+      return { status: 200, body: { ok: true } };
+    });
+  }
+
+  async function runDraw(req) {
+    return withRetry(async () => {
+      const group = await asAdmin(req);
+      if (group.status === 'drawn' && req.body.redraw !== true) {
+        throw new HttpError(409, 'Names are already drawn.');
+      }
+      const people = await activePeople(group.groupId);
+      const ids = people.map((p) => p.participantId);
+      let result;
+      try {
+        result = draw(ids, group.exclusions, rng);
+      } catch (err) {
+        if (err instanceof DrawError) throw drawProblem(err, people, 'These rules leave no valid draw.');
+        throw err;
+      }
+      // On a redraw, everyone who already opened theirs sees an "updated" note.
+      const changedAt = group.status === 'drawn' ? markChanged({}, ids) : {};
+      await store.commit({
+        group: { ...group, status: 'drawn', assignments: result.assignments, shape: result.shape, drawnAt: now(), changedAt },
+        expectedVersion: group.version,
+      });
+      return { status: 200, body: { ok: true, shape: result.shape } };
+    });
+  }
+
+  async function removePersonRoute(req) {
+    return withRetry(async () => {
+      const group = await asAdmin(req);
+      const pid = req.params[0];
+      const person = await store.getParticipant(group.groupId, pid);
+      if (!person || !person.active) throw new HttpError(404, 'That person is not in this group.');
+      const people = await activePeople(group.groupId);
+
+      const exclusions = group.exclusions.filter(([a, b]) => a !== pid && b !== pid);
+      let next = { ...group, exclusions };
+      let method = 'none';
+      if (group.status === 'drawn') {
+        let result;
+        try {
+          result = removePerson(group.assignments, pid, exclusions, rng);
+        } catch (err) {
+          if (err instanceof DrawError) {
+            throw drawProblem(
+              err,
+              people.filter((p) => p.participantId !== pid),
+              `Removing ${person.name} would leave no valid draw with the current rules.`,
+              ' Remove one of those rules first, then remove them again.',
+            );
+          }
+          throw err;
+        }
+        method = result.method;
+        const changedAt = markChanged(group.changedAt, result.changed);
+        delete changedAt[pid];
+        next =
+          method === 'reset'
+            ? { ...next, status: 'open', assignments: {}, changedAt: {}, shape: null, drawnAt: null }
+            : { ...next, assignments: result.assignments, changedAt };
+      }
+      await store.commit({
+        group: next,
+        expectedVersion: group.version,
+        participants: [{ ...person, active: false, removedAt: now() }],
+      });
+      // Don't tell the organizer whether one or two envelopes changed: that
+      // would hint at how the dropout's Santa and recipient are related.
+      const reported = method === 'handoff' || method === 'swap' ? 'repaired' : method;
+      return { status: 200, body: { ok: true, method: reported } };
+    });
+  }
+
+  const routes = [
+    ['POST', /^\/api\/groups$/, createGroup],
+    ['GET', /^\/api\/groups\/([\w-]+)\/invite$/, getInvite],
+    ['POST', /^\/api\/groups\/([\w-]+)\/join$/, join],
+    ['GET', /^\/api\/me$/, getMe],
+    ['PUT', /^\/api\/me$/, updateMe],
+    ['POST', /^\/api\/me\/opened$/, markOpened],
+    ['GET', /^\/api\/admin$/, getAdmin],
+    ['POST', /^\/api\/admin\/rules$/, addRule],
+    ['POST', /^\/api\/admin\/rules\/delete$/, deleteRule],
+    ['POST', /^\/api\/admin\/draw$/, runDraw],
+    ['POST', /^\/api\/admin\/people\/([\w-]+)\/remove$/, removePersonRoute],
+  ];
+
+  return async function handle(req) {
+    try {
+      const path = (req.path || '/').replace(/\/+$/, '') || '/';
+      let pathMatched = false;
+      for (const [method, pattern, fn] of routes) {
+        const match = path.match(pattern);
+        if (!match) continue;
+        pathMatched = true;
+        if (req.method !== method) continue;
+        const body = parseBody(req.rawBody);
+        return await fn({ ...req, query: req.query || {}, headers: req.headers || {}, body, params: match.slice(1) });
+      }
+      throw new HttpError(pathMatched ? 405 : 404, pathMatched ? 'Method not allowed.' : 'Not found.');
+    } catch (err) {
+      if (err instanceof HttpError) return { status: err.status, body: { error: err.message, ...err.extra } };
+      if (err instanceof ConflictError) {
+        return { status: 409, body: { error: 'Several changes arrived at once. Refresh and try again.' } };
+      }
+      if (err instanceof GoneError) {
+        return { status: 410, body: { error: 'The organizer removed you from this group.' } };
+      }
+      console.error(err);
+      return { status: 500, body: { error: 'Something went wrong on our side. Try again in a moment.' } };
+    }
+  };
+}

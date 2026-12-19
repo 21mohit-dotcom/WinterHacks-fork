@@ -1,0 +1,991 @@
+// Secret Santa, Sorted: the web app. No framework and no build step.
+// Pages live in the URL hash, so private links never reach server logs:
+//   #/                     start page
+//   #/join/<group>/<code>  invite link
+//   #/me/<token>           a person's private page and envelope
+//   #/admin/<token>        the organizer's page
+
+const app = document.getElementById('app');
+const toastEl = document.getElementById('toast');
+const dialog = document.getElementById('confirm');
+const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
+
+let renderTicket = 0;
+let pollTimer = null;
+
+// ---- Small helpers ---------------------------------------------------------
+
+const ESCAPES = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' };
+const esc = (value) => String(value ?? '').replace(/[&<>"']/g, (c) => ESCAPES[c]);
+
+function money(amount, currency = 'INR') {
+  try {
+    return new Intl.NumberFormat('en-IN', { style: 'currency', currency, maximumFractionDigits: 0 }).format(amount);
+  } catch {
+    return `${currency} ${amount}`;
+  }
+}
+
+const parseDay = (iso) => {
+  const [y, m, d] = iso.split('-').map(Number);
+  return new Date(y, m - 1, d);
+};
+const startOfToday = () => {
+  const d = new Date();
+  d.setHours(0, 0, 0, 0);
+  return d;
+};
+const longDay = (date) => date.toLocaleDateString('en-IN', { weekday: 'short', day: 'numeric', month: 'short' });
+const formatDay = (iso) => longDay(parseDay(iso));
+const shortDay = (iso) => parseDay(iso).toLocaleDateString('en-IN', { day: 'numeric', month: 'short' });
+const toIso = (d) =>
+  `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+
+function countdown(iso) {
+  const days = Math.round((parseDay(iso) - startOfToday()) / 86_400_000);
+  if (days > 1) return `${days} days`;
+  if (days === 1) return 'Tomorrow';
+  if (days === 0) return 'Today';
+  return 'Done';
+}
+
+function nextChristmas() {
+  const now = new Date();
+  const year = now > new Date(now.getFullYear(), 11, 25, 23, 59) ? now.getFullYear() + 1 : now.getFullYear();
+  return `${year}-12-25`;
+}
+
+function shippingHint(me, recipient, exchangeDate) {
+  const from = (me.city || '').trim();
+  const to = (recipient.city || '').trim();
+  if (!from || !to) return '';
+  if (from.toLowerCase() === to.toLowerCase()) {
+    return `You're both in ${to}, so you can hand it over on the day.`;
+  }
+  const shipBy = parseDay(exchangeDate);
+  shipBy.setDate(shipBy.getDate() - 5);
+  if (shipBy >= startOfToday()) {
+    return `${recipient.name} is in ${to} and you're in ${from}. Courier it by ${longDay(shipBy)} so it arrives in time.`;
+  }
+  return `${recipient.name} is in ${to} and you're in ${from}. Courier it as soon as you can, or send something digital.`;
+}
+
+const listNames = (names) =>
+  names.length <= 2 ? names.join(' and ') : `${names.slice(0, -1).join(', ')} and ${names[names.length - 1]}`;
+
+// Links this device has opened, so people can get back to their pages.
+const saved = {
+  key: 'santa.groups',
+  all() {
+    try {
+      return JSON.parse(localStorage.getItem(this.key)) || {};
+    } catch {
+      return {};
+    }
+  },
+  put(groupId, patch) {
+    try {
+      const all = this.all();
+      all[groupId] = { ...all[groupId], ...patch, seenAt: Date.now() };
+      localStorage.setItem(this.key, JSON.stringify(all));
+    } catch {
+      /* storage unavailable: the links still work */
+    }
+  },
+};
+
+// One-time notes carried across a page change.
+const flash = {
+  set(key) {
+    try {
+      sessionStorage.setItem(key, '1');
+    } catch {
+      /* ignore */
+    }
+  },
+  take(key) {
+    try {
+      const value = sessionStorage.getItem(key);
+      sessionStorage.removeItem(key);
+      return value === '1';
+    } catch {
+      return false;
+    }
+  },
+};
+
+async function api(path, { method = 'GET', token, body } = {}) {
+  let res;
+  try {
+    res = await fetch(`/api${path}`, {
+      method,
+      headers: {
+        ...(body ? { 'content-type': 'application/json' } : {}),
+        ...(token ? { authorization: `Bearer ${token}` } : {}),
+      },
+      body: body ? JSON.stringify(body) : undefined,
+    });
+  } catch {
+    throw Object.assign(new Error("Can't reach Secret Santa, Sorted. Check your connection and try again."), {
+      status: 0,
+    });
+  }
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    throw Object.assign(new Error(data.error || 'Something went wrong. Try again.'), { status: res.status, data });
+  }
+  return data;
+}
+
+let toastTimer;
+function toast(message) {
+  toastEl.textContent = message;
+  toastEl.classList.add('show');
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => toastEl.classList.remove('show'), 3600);
+}
+
+function confirmAction({ title, body, action }) {
+  return new Promise((resolve) => {
+    if (typeof dialog.showModal !== 'function') {
+      resolve(window.confirm(`${title}\n\n${body}`));
+      return;
+    }
+    dialog.querySelector('#confirm-title').textContent = title;
+    dialog.querySelector('#confirm-body').textContent = body;
+    dialog.querySelector('#confirm-ok').textContent = action;
+    dialog.returnValue = '';
+    dialog.addEventListener('close', () => resolve(dialog.returnValue === 'ok'), { once: true });
+    dialog.showModal();
+  });
+}
+
+async function copyText(text, message) {
+  try {
+    await navigator.clipboard.writeText(text);
+    toast(message);
+  } catch {
+    const area = document.createElement('textarea');
+    area.value = text;
+    area.setAttribute('readonly', '');
+    area.className = 'visually-hidden';
+    document.body.append(area);
+    area.select();
+    const ok = document.execCommand('copy');
+    area.remove();
+    toast(ok ? message : 'Select the link and copy it yourself.');
+  }
+}
+
+async function busy(button, label, fn) {
+  const original = button.textContent;
+  button.disabled = true;
+  button.textContent = label;
+  try {
+    return await fn();
+  } finally {
+    if (button.isConnected) {
+      button.disabled = false;
+      button.textContent = original;
+    }
+  }
+}
+
+function wireCopy(root = app) {
+  root.querySelectorAll('[data-copy]').forEach((button) => {
+    button.addEventListener('click', () => copyText(button.dataset.copy, button.dataset.copyMsg || 'Link copied.'));
+  });
+  root.querySelectorAll('.copy-row input').forEach((input) => {
+    input.addEventListener('focus', () => input.select());
+  });
+}
+
+// ---- Rendering plumbing ----------------------------------------------------
+
+function begin() {
+  stopPolling();
+  return ++renderTicket;
+}
+const isCurrent = (ticket) => ticket === renderTicket;
+
+function show(html, { wide = false } = {}) {
+  app.classList.toggle('wide', wide);
+  app.innerHTML = html;
+}
+
+function showProblem(err) {
+  const title =
+    err.status === 410
+      ? "You're no longer in this group"
+      : err.status === 401 || err.status === 404
+        ? "This link doesn't work"
+        : "That didn't load";
+  show(`
+    <section class="problem">
+      <h1>${esc(title)}</h1>
+      <p>${esc(err.message)}</p>
+      <a class="btn" href="#/">Go to the start page</a>
+    </section>`);
+}
+
+function startPolling(fn, ms = 10_000) {
+  stopPolling();
+  pollTimer = setInterval(() => {
+    if (document.visibilityState === 'visible') fn();
+  }, ms);
+}
+function stopPolling() {
+  clearInterval(pollTimer);
+  pollTimer = null;
+}
+
+// Someone is mid-task (typing, choosing, confirming): don't redraw under them.
+const userIsBusy = () => dialog.open || Boolean(document.activeElement?.closest('form'));
+
+// ---- Shared pieces ---------------------------------------------------------
+
+const factsHtml = (group) => `
+  <ul class="facts">
+    <li><span>Budget</span><strong>${esc(money(group.budget, group.currency))}</strong></li>
+    <li><span>Swap day</span><strong>${esc(formatDay(group.exchangeDate))}</strong></li>
+    <li><span>Time left</span><strong>${esc(countdown(group.exchangeDate))}</strong></li>
+  </ul>`;
+
+function envelopeHtml({ forName, stamp, state, cover = '', label = '' }) {
+  return `
+    <div class="envelope" data-state="${state}">
+      <div class="envelope-inner">
+        ${
+          state === 'open'
+            ? ''
+            : `<div class="envelope-cover">
+                 <div class="stamp" aria-hidden="true">${esc(stamp)}<small>Secret Santa</small></div>
+                 <h2>For ${esc(forName)}</h2>
+                 ${cover}
+               </div>`
+        }
+        <div class="label" ${state === 'open' ? '' : 'hidden'}>${label}</div>
+      </div>
+    </div>`;
+}
+
+function labelHtml(recipient, group) {
+  const wishlist = recipient.wishlist
+    ? `<dd class="multiline">${esc(recipient.wishlist)}</dd>`
+    : `<dd class="empty">${esc(recipient.name)} hasn't added a wishlist yet. Check back closer to the day.</dd>`;
+  return `
+    <div class="postmark" aria-hidden="true">${esc(shortDay(group.exchangeDate))}<small>${esc(recipient.city || 'Santa')}</small></div>
+    <p class="label-intro">You're buying a gift for</p>
+    <p class="label-name" tabindex="-1">${esc(recipient.name)}</p>
+    <dl class="label-fields">
+      ${recipient.city ? `<div><dt>City</dt><dd>${esc(recipient.city)}</dd></div>` : ''}
+      <div><dt>Budget</dt><dd>${esc(money(group.budget, group.currency))}</dd></div>
+      <div><dt>Wishlist</dt>${wishlist}</div>
+      ${recipient.notes ? `<div><dt>Delivery note</dt><dd class="multiline">${esc(recipient.notes)}</dd></div>` : ''}
+    </dl>`;
+}
+
+// The one animated moment: tearing the envelope open.
+function wireEnvelope(root, onOpen) {
+  const button = root.querySelector('[data-open]');
+  if (!button) return;
+  button.addEventListener('click', () => {
+    const envelope = button.closest('.envelope');
+    const cover = envelope.querySelector('.envelope-cover');
+    const label = envelope.querySelector('.label');
+    button.disabled = true;
+    label.hidden = false;
+    envelope.dataset.state = 'open';
+
+    let finished = false;
+    const finish = () => {
+      if (finished) return;
+      finished = true;
+      cover.remove();
+      label.querySelector('.label-name')?.focus({ preventScroll: true });
+    };
+    if (reducedMotion.matches) finish();
+    else {
+      cover.addEventListener('transitionend', finish, { once: true });
+      setTimeout(finish, 1100);
+    }
+    onOpen?.();
+  });
+}
+
+// ---- Start page ------------------------------------------------------------
+
+const SAMPLE = {
+  recipient: {
+    name: 'Meera',
+    city: 'Pune',
+    wishlist: 'A fat paperback I can lose a weekend to.\nFuzzy socks, the sillier the better.',
+    notes: '',
+  },
+  group: { budget: 500, currency: 'INR', exchangeDate: nextChristmas() },
+};
+
+function savedGroupsHtml() {
+  const entries = Object.entries(saved.all()).sort((a, b) => (b[1].seenAt || 0) - (a[1].seenAt || 0));
+  if (!entries.length) return '';
+  return `
+    <section class="panel saved-panel">
+      <h2>Your groups on this device</h2>
+      <ul class="saved">
+        ${entries
+          .map(
+            ([, g]) => `
+          <li>
+            <span class="saved-name">${esc(g.groupName || 'Untitled group')}</span>
+            <span class="saved-links">
+              ${g.admin ? `<a href="#/admin/${esc(g.admin)}">Organizer page</a>` : ''}
+              ${g.me ? `<a href="#/me/${esc(g.me)}">My envelope</a>` : ''}
+            </span>
+          </li>`,
+          )
+          .join('')}
+      </ul>
+    </section>`;
+}
+
+function renderHome() {
+  begin();
+  show(
+    `
+    <section class="hero">
+      <div>
+        <h1>Draw names for your gift exchange, wherever your friends are.</h1>
+        <p class="lede">Set a budget, send one invite link, and keep couples from drawing each other. Everyone sees only the person they're buying for, and that person's wishlist.</p>
+        <div class="btn-row">
+          <button type="button" class="btn btn-primary" data-scroll-to="start">Start a group</button>
+        </div>
+      </div>
+      <figure class="hero-demo">
+        ${envelopeHtml({
+          forName: 'you',
+          stamp: money(500),
+          state: 'sealed',
+          cover: `<p>Everyone's name goes in. You get one, and nobody else knows which.</p>
+                  <button type="button" class="btn btn-quiet" data-open>Tear it open</button>`,
+          label: labelHtml(SAMPLE.recipient, SAMPLE.group),
+        })}
+        <figcaption>This is what each person sees after the draw.</figcaption>
+      </figure>
+    </section>
+
+    ${savedGroupsHtml()}
+
+    <section class="steps" aria-labelledby="steps-title">
+      <h2 id="steps-title">How it works</h2>
+      <ol>
+        <li><strong>Create a group</strong><p>Pick a budget and the day you'll swap gifts.</p></li>
+        <li><strong>Send one invite link</strong><p>Friends join from any city and add a wishlist only their Santa can read.</p></li>
+        <li><strong>Keep people apart</strong><p>Stop couples, siblings or flatmates from drawing each other.</p></li>
+        <li><strong>Draw names</strong><p>Everyone opens their own envelope. The organizer never sees who drew whom.</p></li>
+      </ol>
+      <p class="steps-note">Someone drops out after the draw? The person who drew them gets a new name, at most one other envelope changes, and nobody finds out whose. Everyone else keeps the name they already have.</p>
+    </section>
+
+    <section class="panel create" id="start">
+      <h2>Start a group</h2>
+      <p class="panel-intro">You'll get an invite link for your friends and a private organizer page for you.</p>
+      <form id="create-form" novalidate>
+        <div class="field">
+          <label for="g-name">Group name</label>
+          <input id="g-name" name="name" type="text" maxlength="60" placeholder="Hostel B-wing, batch of 2027" required>
+        </div>
+        <div class="field">
+          <label for="g-organizer">Your name</label>
+          <input id="g-organizer" name="organizerName" type="text" maxlength="40" autocomplete="given-name" required>
+        </div>
+        <div class="form-row">
+          <div class="field">
+            <label for="g-budget">Budget per gift (₹)</label>
+            <input id="g-budget" name="budget" type="number" inputmode="numeric" min="0" max="100000" step="50" value="500" required>
+          </div>
+          <div class="field">
+            <label for="g-date">Swap day</label>
+            <input id="g-date" name="exchangeDate" type="date" min="${toIso(new Date())}" value="${nextChristmas()}" required>
+          </div>
+        </div>
+        <p class="form-error" role="alert"></p>
+        <div class="btn-row"><button class="btn btn-primary" type="submit">Create group</button></div>
+      </form>
+    </section>`,
+    { wide: true },
+  );
+
+  wireEnvelope(app.querySelector('.hero-demo'));
+
+  app.querySelector('[data-scroll-to]').addEventListener('click', (event) => {
+    const target = document.getElementById(event.currentTarget.dataset.scrollTo);
+    target.scrollIntoView({ behavior: reducedMotion.matches ? 'auto' : 'smooth', block: 'start' });
+    target.querySelector('input')?.focus({ preventScroll: true });
+  });
+
+  const form = app.querySelector('#create-form');
+  form.addEventListener('submit', async (event) => {
+    event.preventDefault();
+    const error = form.querySelector('.form-error');
+    error.textContent = '';
+    const data = new FormData(form);
+    const body = {
+      name: String(data.get('name') || ''),
+      organizerName: String(data.get('organizerName') || ''),
+      budget: data.get('budget') === '' ? null : Number(data.get('budget')),
+      exchangeDate: String(data.get('exchangeDate') || ''),
+      currency: 'INR',
+    };
+    await busy(form.querySelector('[type=submit]'), 'Creating…', async () => {
+      try {
+        const res = await api('/groups', { method: 'POST', body });
+        saved.put(res.groupId, { groupName: body.name.trim(), admin: res.adminToken });
+        flash.set('santa.created');
+        location.hash = `#/admin/${res.adminToken}`;
+      } catch (err) {
+        error.textContent = err.message;
+      }
+    });
+  });
+}
+
+// ---- Invite page -----------------------------------------------------------
+
+async function renderJoin(groupId, code) {
+  const ticket = begin();
+  show('<p class="loading">Loading…</p>');
+  let data;
+  try {
+    data = await api(`/groups/${encodeURIComponent(groupId)}/invite?code=${encodeURIComponent(code)}`);
+  } catch (err) {
+    if (isCurrent(ticket)) showProblem(err);
+    return;
+  }
+  if (!isCurrent(ticket)) return;
+
+  const { group } = data;
+  const mine = saved.all()[groupId];
+  const joinedAlready = Boolean(mine?.me);
+  const status =
+    group.status === 'drawn'
+      ? "Names have already been drawn, but you can still join. One person's envelope changes to include you, and everyone else's stays the same."
+      : group.peopleCount === 0
+        ? "Nobody has joined yet, so you'll be the first."
+        : `${group.peopleCount} ${group.peopleCount === 1 ? 'person has' : 'people have'} joined so far.`;
+
+  show(`
+    <header class="page-head">
+      <h1>Join ${esc(group.name)}</h1>
+      <p class="page-sub">${esc(group.organizerName)} invited you to a Secret Santa.</p>
+      ${factsHtml(group)}
+    </header>
+
+    ${
+      joinedAlready
+        ? `<section class="callout">
+             <h2>You've already joined as ${esc(mine.myName || 'yourself')}</h2>
+             <p>Your private page is saved on this device.</p>
+             <a class="btn" href="#/me/${esc(mine.me)}">Open my page</a>
+           </section>`
+        : ''
+    }
+
+    <section class="panel">
+      <h2>${joinedAlready ? 'Add someone else' : 'Add yourself'}</h2>
+      <p class="panel-intro">${esc(status)}</p>
+      <form id="join-form" novalidate>
+        <div class="field">
+          <label for="j-name">Your name</label>
+          <input id="j-name" name="name" type="text" maxlength="40" autocomplete="name" required>
+        </div>
+        <div class="field">
+          <label for="j-city">City</label>
+          <p class="hint" id="j-city-hint">Helps your Santa know whether to courier the gift.</p>
+          <input id="j-city" name="city" type="text" maxlength="40" autocomplete="address-level2" aria-describedby="j-city-hint">
+        </div>
+        <div class="field">
+          <label for="j-wish">Wishlist</label>
+          <p class="hint" id="j-wish-hint">Only the person who draws you sees this. A few ideas at different prices help.</p>
+          <textarea id="j-wish" name="wishlist" maxlength="1000" aria-describedby="j-wish-hint" placeholder="Books by Ruskin Bond&#10;Anything for my plants&#10;Good filter coffee"></textarea>
+        </div>
+        <div class="field">
+          <label for="j-notes">Note for your Santa</label>
+          <p class="hint" id="j-notes-hint">An address for a courier, or where to leave the gift. You can add it later.</p>
+          <textarea id="j-notes" name="notes" maxlength="500" aria-describedby="j-notes-hint"></textarea>
+        </div>
+        <p class="form-error" role="alert"></p>
+        <div class="btn-row"><button class="btn btn-primary" type="submit">Join group</button></div>
+      </form>
+    </section>`);
+
+  const form = app.querySelector('#join-form');
+  form.addEventListener('submit', async (event) => {
+    event.preventDefault();
+    const error = form.querySelector('.form-error');
+    error.textContent = '';
+    const data = new FormData(form);
+    const body = Object.fromEntries(['name', 'city', 'wishlist', 'notes'].map((k) => [k, String(data.get(k) || '')]));
+    await busy(form.querySelector('[type=submit]'), 'Joining…', async () => {
+      try {
+        const res = await api(`/groups/${encodeURIComponent(groupId)}/join`, {
+          method: 'POST',
+          body: { ...body, code },
+        });
+        saved.put(groupId, { groupName: group.name, me: res.token, myName: body.name.trim() });
+        flash.set('santa.joined');
+        location.hash = `#/me/${res.token}`;
+      } catch (err) {
+        error.textContent = err.message;
+      }
+    });
+  });
+}
+
+// ---- A person's page -------------------------------------------------------
+
+function drawAreaHtml({ group, me, draw, people }) {
+  const stamp = money(group.budget, group.currency);
+  if (!draw) {
+    return envelopeHtml({
+      forName: me.name,
+      stamp,
+      state: 'waiting',
+      cover: `<p>${esc(group.organizerName)} hasn't drawn names yet. Your envelope arrives here as soon as they do.</p>
+              <p class="cover-people">${people.length} joined: ${esc(listNames(people))}</p>`,
+    });
+  }
+  const sealed = !me.opened || draw.updated;
+  const hint = shippingHint(me, draw.recipient, group.exchangeDate);
+  return `
+    ${draw.updated ? `<p class="banner">Your draw changed after a change in the group. Open your envelope again to see who you're buying for now.</p>` : ''}
+    ${envelopeHtml({
+      forName: me.name,
+      stamp,
+      state: sealed ? 'sealed' : 'open',
+      cover: `<p>Open it where nobody else can see your screen.</p>
+              <button type="button" class="btn btn-primary" data-open>Tear open</button>`,
+      label: labelHtml(draw.recipient, group),
+    })}
+    ${hint ? `<p class="ship-hint" ${sealed ? 'hidden' : ''}>${esc(hint)}</p>` : ''}`;
+}
+
+async function renderMe(token, { quiet = false } = {}) {
+  const ticket = begin();
+  if (!quiet) show('<p class="loading">Loading…</p>');
+  let data;
+  try {
+    data = await api('/me', { token });
+  } catch (err) {
+    if (isCurrent(ticket)) showProblem(err);
+    return;
+  }
+  if (!isCurrent(ticket)) return;
+
+  const { group, me } = data;
+  const groupId = token.split('.')[0];
+  saved.put(groupId, { groupName: group.name, me: token, myName: me.name });
+  const justJoined = flash.take('santa.joined');
+  const link = `${location.origin}/#/me/${token}`;
+
+  show(`
+    <header class="page-head">
+      <h1>${esc(group.name)}</h1>
+      ${factsHtml(group)}
+    </header>
+
+    ${
+      justJoined
+        ? `<section class="callout">
+             <h2>You're in, ${esc(me.name)}</h2>
+             <p>This page is your private link. It's saved on this device, but copy it somewhere safe in case you switch phones.</p>
+             <button type="button" class="btn" data-copy="${esc(link)}" data-copy-msg="Private link copied.">Copy my private link</button>
+           </section>`
+        : ''
+    }
+
+    <section class="draw-area" aria-label="Your draw">${drawAreaHtml(data)}</section>
+
+    <section class="panel">
+      <h2>Your wishlist</h2>
+      <p class="panel-intro">Only the person who draws you sees this. Change it any time.</p>
+      <form id="me-form" novalidate>
+        <div class="field">
+          <label for="m-city">Your city</label>
+          <input id="m-city" name="city" type="text" maxlength="40" autocomplete="address-level2" value="${esc(me.city)}">
+        </div>
+        <div class="field">
+          <label for="m-wish">Wishlist</label>
+          <textarea id="m-wish" name="wishlist" maxlength="1000">${esc(me.wishlist)}</textarea>
+        </div>
+        <div class="field">
+          <label for="m-notes">Note for your Santa</label>
+          <p class="hint" id="m-notes-hint">An address for a courier, or where to leave the gift.</p>
+          <textarea id="m-notes" name="notes" maxlength="500" aria-describedby="m-notes-hint">${esc(me.notes)}</textarea>
+        </div>
+        <p class="form-error" role="alert"></p>
+        <div class="btn-row"><button class="btn btn-primary" type="submit">Save wishlist</button></div>
+      </form>
+    </section>
+
+    ${
+      justJoined
+        ? ''
+        : `<section class="panel">
+             <h2>Your private link</h2>
+             <p class="panel-intro">Anyone with this link can see who you're buying for, so keep it to yourself.</p>
+             <div class="copy-row">
+               <input type="text" readonly value="${esc(link)}" aria-label="Your private link">
+               <button type="button" class="btn" data-copy="${esc(link)}" data-copy-msg="Private link copied.">Copy</button>
+             </div>
+           </section>`
+    }`);
+
+  wireCopy();
+
+  const area = app.querySelector('.draw-area');
+  const wireArea = () =>
+    wireEnvelope(area, async () => {
+      area.querySelector('.ship-hint')?.removeAttribute('hidden');
+      area.querySelector('.banner')?.remove();
+      try {
+        await api('/me/opened', { method: 'POST', token });
+      } catch {
+        /* the envelope still opens; the organizer's count just lags */
+      }
+    });
+  wireArea();
+
+  const form = app.querySelector('#me-form');
+  form.addEventListener('submit', async (event) => {
+    event.preventDefault();
+    const error = form.querySelector('.form-error');
+    error.textContent = '';
+    const values = new FormData(form);
+    const body = Object.fromEntries(['city', 'wishlist', 'notes'].map((k) => [k, String(values.get(k) || '')]));
+    await busy(form.querySelector('[type=submit]'), 'Saving…', async () => {
+      try {
+        await api('/me', { method: 'PUT', token, body });
+        toast('Wishlist saved.');
+      } catch (err) {
+        error.textContent = err.message;
+      }
+    });
+  });
+
+  // While waiting for the draw, check every few seconds and swap in the
+  // envelope when it arrives, without touching a half-typed wishlist.
+  if (!data.draw) {
+    startPolling(async () => {
+      try {
+        const fresh = await api('/me', { token });
+        if (!isCurrent(ticket)) return;
+        if (fresh.draw) {
+          stopPolling();
+          area.innerHTML = drawAreaHtml(fresh);
+          wireArea();
+          toast('Names are drawn. Your envelope is here.');
+        } else if (fresh.people.length !== data.people.length) {
+          data = fresh;
+          area.innerHTML = drawAreaHtml(fresh);
+        }
+      } catch {
+        /* try again next tick */
+      }
+    });
+  }
+}
+
+// ---- Organizer page --------------------------------------------------------
+
+function removalMessage(name, method) {
+  const messages = {
+    repaired: `${name} removed. The envelopes that needed a new name were updated privately.`,
+    redraw: `${name} removed. The rules left no small fix, so names were redrawn.`,
+    reset: `${name} removed. Fewer than 3 people are left, so the draw was cancelled.`,
+  };
+  return messages[method] || `${name} removed.`;
+}
+
+async function renderAdmin(token, { quiet = false } = {}) {
+  const ticket = begin();
+  if (!quiet) show('<p class="loading">Loading…</p>');
+  let data;
+  try {
+    data = await api('/admin', { token });
+  } catch (err) {
+    if (isCurrent(ticket)) showProblem(err);
+    return;
+  }
+  if (!isCurrent(ticket)) return;
+
+  const { group, people, rules } = data;
+  saved.put(group.groupId, { groupName: group.name, admin: token });
+  const justCreated = flash.take('santa.created');
+  const mine = saved.all()[group.groupId];
+  const invite = `${location.origin}/#/join/${group.groupId}/${group.joinCode}`;
+  const adminLink = `${location.origin}/#/admin/${token}`;
+  const drawn = group.status === 'drawn';
+  const opened = people.filter((p) => p.opened).length;
+  const nameOf = (id) => people.find((p) => p.id === id)?.name || 'Someone';
+  const shareText = `Join our Secret Santa, "${group.name}". Budget ${money(group.budget, group.currency)}, gifts on ${formatDay(group.exchangeDate)}. Add yourself and your wishlist here: ${invite}`;
+  const options = (selected) =>
+    people
+      .map((p, i) => `<option value="${esc(p.id)}" ${i === selected ? 'selected' : ''}>${esc(p.name)}</option>`)
+      .join('');
+
+  show(`
+    <header class="page-head">
+      <h1>${esc(group.name)}</h1>
+      <p class="page-sub">Your organizer page. You can run the group from here, but you'll never see who drew whom.</p>
+      ${factsHtml(group)}
+    </header>
+
+    ${
+      justCreated
+        ? `<section class="callout">
+             <h2>Save this page first</h2>
+             <p>This organizer link is the only way back here. Copy it somewhere safe, like a note to yourself.</p>
+             <button type="button" class="btn" data-copy="${esc(adminLink)}" data-copy-msg="Organizer link copied.">Copy organizer link</button>
+           </section>`
+        : ''
+    }
+
+    <section class="panel">
+      <h2>Invite friends</h2>
+      <p class="panel-intro">Send this link to everyone taking part.${mine?.me ? '' : " If you're playing too, join with it yourself."}</p>
+      <div class="copy-row">
+        <input type="text" readonly value="${esc(invite)}" aria-label="Invite link">
+        <button type="button" class="btn" data-copy="${esc(invite)}" data-copy-msg="Invite link copied.">Copy</button>
+      </div>
+      <div class="btn-row">
+        <a class="btn btn-quiet" href="https://wa.me/?text=${encodeURIComponent(shareText)}" target="_blank" rel="noopener noreferrer">Share on WhatsApp</a>
+        ${
+          mine?.me
+            ? `<a class="btn btn-quiet" href="#/me/${esc(mine.me)}">Open my envelope</a>`
+            : `<a class="btn btn-quiet" href="#/join/${esc(group.groupId)}/${esc(group.joinCode)}">Join as a participant</a>`
+        }
+      </div>
+    </section>
+
+    <section class="panel">
+      <h2>People <span class="count">${people.length}</span></h2>
+      ${
+        people.length
+          ? `<ul class="people">
+              ${people
+                .map(
+                  (p) => `
+                <li>
+                  <span class="person-name">${esc(p.name)}${p.city ? `<span class="person-city">${esc(p.city)}</span>` : ''}</span>
+                  <span class="person-flags">
+                    <span class="pill ${p.hasWishlist ? 'pill-done' : ''}">${p.hasWishlist ? 'Wishlist added' : 'No wishlist yet'}</span>
+                    ${drawn ? `<span class="pill ${p.opened ? 'pill-done' : ''}">${p.opened ? 'Opened envelope' : 'Not opened yet'}</span>` : ''}
+                  </span>
+                  <button type="button" class="link-btn" data-remove="${esc(p.id)}" data-name="${esc(p.name)}" aria-label="Remove ${esc(p.name)}">Remove</button>
+                </li>`,
+                )
+                .join('')}
+            </ul>`
+          : `<p class="empty-state">Nobody has joined yet. Share the invite link, and people show up here as they join.</p>`
+      }
+    </section>
+
+    <section class="panel">
+      <h2>Keep people apart</h2>
+      <p class="panel-intro">Stop couples, siblings or flatmates from drawing each other.</p>
+      ${
+        people.length >= 2
+          ? `<form id="rule-form" class="rule-form" novalidate>
+               <label class="visually-hidden" for="r-a">First person</label>
+               <select id="r-a" name="a">${options(0)}</select>
+               <span class="rule-and">and</span>
+               <label class="visually-hidden" for="r-b">Second person</label>
+               <select id="r-b" name="b">${options(1)}</select>
+               <button class="btn" type="submit">Keep apart</button>
+             </form>
+             <p class="form-error" id="rule-error" role="alert"></p>`
+          : `<p class="empty-state">You can add rules once two people have joined.</p>`
+      }
+      ${
+        rules.length
+          ? `<ul class="rules">
+              ${rules
+                .map(
+                  ([a, b]) => `
+                <li>
+                  <span>${esc(nameOf(a))} and ${esc(nameOf(b))} won't draw each other</span>
+                  <button type="button" class="link-btn" data-unrule="${esc(a)}|${esc(b)}">Remove rule</button>
+                </li>`,
+                )
+                .join('')}
+            </ul>`
+          : ''
+      }
+    </section>
+
+    <section class="panel">
+      ${
+        drawn
+          ? `<h2>Names are drawn</h2>
+             <p class="panel-intro">${opened} of ${people.length} ${people.length === 1 ? 'person has' : 'people have'} opened their envelope.</p>
+             <progress max="${Math.max(people.length, 1)}" value="${opened}" aria-label="Envelopes opened">${opened} of ${people.length}</progress>
+             <p class="hint">Late joiners are slotted in by changing just one person's envelope. If someone drops out, remove them above: at most two envelopes change, and nobody is told whose.</p>
+             <div class="btn-row"><button type="button" class="btn btn-quiet" id="redraw">Redraw everyone</button></div>`
+          : `<h2>Draw names</h2>
+             <p class="panel-intro">When everyone has joined, draw names. Each person opens their own envelope to see who they're buying for. You won't see the pairs, and neither will anyone else.</p>
+             <p class="form-error" id="draw-error" role="alert"></p>
+             <div class="btn-row">
+               <button type="button" class="btn btn-primary" id="draw" ${people.length < 3 ? 'disabled' : ''}>
+                 ${people.length < 3 ? 'Draw names (needs 3 people)' : `Draw names for ${people.length} people`}
+               </button>
+             </div>`
+      }
+    </section>
+
+    ${
+      justCreated
+        ? ''
+        : `<section class="panel">
+             <h2>Your organizer link</h2>
+             <p class="panel-intro">Keep this to yourself. Anyone with it can manage the group.</p>
+             <div class="copy-row">
+               <input type="text" readonly value="${esc(adminLink)}" aria-label="Organizer link">
+               <button type="button" class="btn" data-copy="${esc(adminLink)}" data-copy-msg="Organizer link copied.">Copy</button>
+             </div>
+           </section>`
+    }`);
+
+  wireCopy();
+  const refresh = () => renderAdmin(token, { quiet: true });
+
+  app.querySelectorAll('[data-remove]').forEach((button) => {
+    button.addEventListener('click', async () => {
+      const name = button.dataset.name;
+      const ok = await confirmAction({
+        title: `Remove ${name}?`,
+        body: drawn
+          ? `Their private link stops working. The person who drew ${name} gets a new name, at most one other envelope changes, and nobody is told whose.`
+          : `Their private link stops working and they come off the list.`,
+        action: `Remove ${name}`,
+      });
+      if (!ok) return;
+      try {
+        const res = await api(`/admin/people/${encodeURIComponent(button.dataset.remove)}/remove`, {
+          method: 'POST',
+          token,
+          body: {},
+        });
+        toast(removalMessage(name, res.method));
+        refresh();
+      } catch (err) {
+        toast(err.message);
+      }
+    });
+  });
+
+  const ruleForm = app.querySelector('#rule-form');
+  ruleForm?.addEventListener('submit', async (event) => {
+    event.preventDefault();
+    const error = app.querySelector('#rule-error');
+    error.textContent = '';
+    const a = ruleForm.elements.a.value;
+    const b = ruleForm.elements.b.value;
+    if (a === b) {
+      error.textContent = 'Pick two different people.';
+      return;
+    }
+    await busy(ruleForm.querySelector('[type=submit]'), 'Saving…', async () => {
+      try {
+        await api('/admin/rules', { method: 'POST', token, body: { a, b } });
+        toast(
+          drawn
+            ? `${nameOf(a)} and ${nameOf(b)} won't draw each other. Any envelope that broke the rule was updated privately.`
+            : `${nameOf(a)} and ${nameOf(b)} won't draw each other.`,
+        );
+        refresh();
+      } catch (err) {
+        error.textContent = err.message;
+      }
+    });
+  });
+
+  app.querySelectorAll('[data-unrule]').forEach((button) => {
+    button.addEventListener('click', async () => {
+      const [a, b] = button.dataset.unrule.split('|');
+      try {
+        await api('/admin/rules/delete', { method: 'POST', token, body: { a, b } });
+        toast('Rule removed.');
+        refresh();
+      } catch (err) {
+        toast(err.message);
+      }
+    });
+  });
+
+  const drawButton = app.querySelector('#draw');
+  drawButton?.addEventListener('click', () =>
+    busy(drawButton, 'Drawing…', async () => {
+      const error = app.querySelector('#draw-error');
+      error.textContent = '';
+      try {
+        await api('/admin/draw', { method: 'POST', token, body: {} });
+        toast('Names drawn. Everyone can open their envelope now.');
+        refresh();
+      } catch (err) {
+        error.textContent = err.message;
+      }
+    }),
+  );
+
+  app.querySelector('#redraw')?.addEventListener('click', async () => {
+    const ok = await confirmAction({
+      title: 'Redraw everyone?',
+      body: `Every envelope changes, including the ${opened} already opened. Those people will see a note that their draw changed.`,
+      action: 'Redraw names',
+    });
+    if (!ok) return;
+    try {
+      await api('/admin/draw', { method: 'POST', token, body: { redraw: true } });
+      toast('Names redrawn.');
+      refresh();
+    } catch (err) {
+      toast(err.message);
+    }
+  });
+
+  // Keep the list fresh as friends join and open envelopes.
+  const signature = (d) => JSON.stringify([d.people, d.rules, d.group.status]);
+  startPolling(async () => {
+    try {
+      const fresh = await api('/admin', { token });
+      if (isCurrent(ticket) && signature(fresh) !== signature(data) && !userIsBusy()) refresh();
+    } catch {
+      /* try again next tick */
+    }
+  });
+}
+
+// ---- Router ----------------------------------------------------------------
+
+function route() {
+  const [page, a, b] = location.hash.replace(/^#\/?/, '').split('/');
+  const decode = (s) => {
+    try {
+      return decodeURIComponent(s || '');
+    } catch {
+      return '';
+    }
+  };
+  if (page === 'join' && a && b) return renderJoin(decode(a), decode(b));
+  if (page === 'me' && a) return renderMe(decode(a));
+  if (page === 'admin' && a) return renderAdmin(decode(a));
+  return renderHome();
+}
+
+window.addEventListener('hashchange', () => {
+  window.scrollTo(0, 0);
+  route();
+  app.focus({ preventScroll: true });
+});
+
+route();

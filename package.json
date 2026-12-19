@@ -1,0 +1,16 @@
+{
+  "name": "secret-santa-sorted",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Private Secret Santa draws for friends in different cities. Runs on AWS Lambda, API Gateway and DynamoDB.",
+  "type": "module",
+  "scripts": {
+    "dev": "node local/server.mjs",
+    "test": "node --test \"test/*.test.mjs\"",
+    "deploy": "sam deploy --guided"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "license": "MIT"
+}

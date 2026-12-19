@@ -1,0 +1,7 @@
+{
+  "name": "secret-santa-sorted-function",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Lambda code. No dependencies: the AWS SDK v3 ships with the Node.js Lambda runtime."
+}

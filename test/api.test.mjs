@@ -1,0 +1,295 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { createApi } from '../app/lib/api.mjs';
+import { createMemoryStore } from '../app/lib/store-memory.mjs';
+
+// Always 30 days ahead, so the suite keeps passing after this Christmas.
+const SWAP_DAY = new Date(Date.now() + 30 * 86_400_000).toISOString().slice(0, 10);
+
+function setup() {
+  const store = createMemoryStore();
+  const api = createApi(store);
+  const call = async (method, path, { token, body, query } = {}) => {
+    const res = await api({
+      method,
+      path,
+      headers: token ? { authorization: `Bearer ${token}` } : {},
+      query: query || {},
+      rawBody: body ? JSON.stringify(body) : '',
+    });
+    return res;
+  };
+  return { store, call };
+}
+
+async function groupWith(call, names, cities = {}) {
+  const created = await call('POST', '/api/groups', {
+    body: { name: 'Hostel B wing', organizerName: 'Asha', exchangeDate: SWAP_DAY, budget: 500 },
+  });
+  assert.equal(created.status, 201);
+  const { groupId, joinCode, adminToken } = created.body;
+  const tokens = {};
+  for (const name of names) {
+    const res = await call('POST', `/api/groups/${groupId}/join`, {
+      body: { code: joinCode, name, city: cities[name] || 'Delhi', wishlist: `${name} likes books` },
+    });
+    assert.equal(res.status, 201, JSON.stringify(res.body));
+    tokens[name] = res.body.token;
+  }
+  return { groupId, joinCode, adminToken, tokens };
+}
+
+test('full flow: create, join, draw, everyone sees exactly one recipient', async () => {
+  const { call } = setup();
+  const names = ['Asha', 'Kabir', 'Meera', 'Rohan', 'Zoya'];
+  const { adminToken, tokens } = await groupWith(call, names);
+
+  const before = await call('GET', '/api/me', { token: tokens.Asha });
+  assert.equal(before.body.draw, null);
+  assert.equal(before.body.group.peopleCount, 5);
+
+  const drawn = await call('POST', '/api/admin/draw', { token: adminToken });
+  assert.equal(drawn.status, 200);
+
+  const recipients = [];
+  for (const name of names) {
+    const me = await call('GET', '/api/me', { token: tokens[name] });
+    assert.equal(me.status, 200);
+    assert.notEqual(me.body.draw.recipient.name, name);
+    recipients.push(me.body.draw.recipient.name);
+  }
+  assert.equal(new Set(recipients).size, names.length);
+});
+
+test('the organizer view never contains the draw', async () => {
+  const { call } = setup();
+  const { adminToken } = await groupWith(call, ['A', 'B', 'C', 'D']);
+  await call('POST', '/api/admin/draw', { token: adminToken });
+  const admin = await call('GET', '/api/admin', { token: adminToken });
+  assert.equal(admin.status, 200);
+  const json = JSON.stringify(admin.body);
+  assert.ok(!json.includes('assignments'));
+  assert.ok(!json.includes('recipient'));
+  assert.ok(!json.includes('tokenHash'));
+  assert.ok(!json.includes('adminHash'));
+  assert.equal(admin.body.group.status, 'drawn');
+});
+
+test('wishlists and delivery notes reach only your Santa', async () => {
+  const { call } = setup();
+  const { adminToken, tokens } = await groupWith(call, ['A', 'B', 'C', 'D']);
+  await call('PUT', '/api/me', { token: tokens.A, body: { notes: 'Flat 4B, Koramangala' } });
+  await call('POST', '/api/admin/draw', { token: adminToken });
+  let seenBy = 0;
+  for (const name of ['B', 'C', 'D']) {
+    const me = await call('GET', '/api/me', { token: tokens[name] });
+    if (me.body.draw.recipient.name === 'A') {
+      assert.equal(me.body.draw.recipient.notes, 'Flat 4B, Koramangala');
+      seenBy++;
+    } else {
+      assert.ok(!JSON.stringify(me.body).includes('Koramangala'));
+    }
+  }
+  assert.equal(seenBy, 1);
+});
+
+test('rules are respected and impossible rules are refused with names', async () => {
+  const { call } = setup();
+  const { adminToken, tokens } = await groupWith(call, ['A', 'B', 'C', 'D']);
+  const admin = await call('GET', '/api/admin', { token: adminToken });
+  const id = Object.fromEntries(admin.body.people.map((p) => [p.name, p.id]));
+  const rule = (a, b) => call('POST', '/api/admin/rules', { token: adminToken, body: { a: id[a], b: id[b] } });
+
+  assert.equal((await rule('A', 'B')).status, 200);
+  assert.equal((await rule('A', 'C')).status, 200);
+  // A may now only draw D. Blocking A-D too would leave A with nobody.
+  const bad = await rule('A', 'D');
+  assert.equal(bad.status, 422);
+  assert.deepEqual(bad.body.stuck, ['A']);
+  assert.match(bad.body.error, /A would have nobody they're allowed to draw/);
+
+  await call('POST', '/api/admin/draw', { token: adminToken });
+  const aDraw = await call('GET', '/api/me', { token: tokens.A });
+  assert.equal(aDraw.body.draw.recipient.name, 'D');
+});
+
+test('with three people any rule is refused, with a clear reason', async () => {
+  const { call } = setup();
+  const { adminToken } = await groupWith(call, ['A', 'B', 'C']);
+  const admin = await call('GET', '/api/admin', { token: adminToken });
+  const [a, b] = admin.body.people.map((p) => p.id);
+  const res = await call('POST', '/api/admin/rules', { token: adminToken, body: { a, b } });
+  assert.equal(res.status, 422);
+  assert.match(res.body.error, /With only 3 people/);
+});
+
+test('names the whole boxed-in group, not just single people', async () => {
+  const { call } = setup();
+  const { adminToken } = await groupWith(call, ['A', 'B', 'C', 'D', 'E']);
+  const admin = await call('GET', '/api/admin', { token: adminToken });
+  const id = Object.fromEntries(admin.body.people.map((p) => [p.name, p.id]));
+  const rule = (a, b) => call('POST', '/api/admin/rules', { token: adminToken, body: { a: id[a], b: id[b] } });
+  assert.equal((await rule('A', 'B')).status, 200);
+  assert.equal((await rule('A', 'C')).status, 200);
+  // A, B and C would only be able to draw D and E: three people, two names.
+  const bad = await rule('B', 'C');
+  assert.equal(bad.status, 422);
+  assert.deepEqual([...bad.body.stuck].sort(), ['A', 'B', 'C']);
+  assert.deepEqual([...bad.body.options].sort(), ['D', 'E']);
+  assert.match(bad.body.error, /could only draw/);
+});
+
+test('a dropout after the draw changes as few people as possible', async () => {
+  const { call } = setup();
+  const names = ['A', 'B', 'C', 'D', 'E', 'F'];
+  const { adminToken, tokens } = await groupWith(call, names);
+  await call('POST', '/api/admin/draw', { token: adminToken });
+
+  const draws = {};
+  for (const n of names) {
+    draws[n] = (await call('GET', '/api/me', { token: tokens[n] })).body.draw.recipient.name;
+    await call('POST', '/api/me/opened', { token: tokens[n] });
+  }
+
+  const admin = await call('GET', '/api/admin', { token: adminToken });
+  const dId = admin.body.people.find((p) => p.name === 'D').id;
+  const removed = await call('POST', `/api/admin/people/${dId}/remove`, { token: adminToken });
+  assert.equal(removed.status, 200);
+  assert.equal(removed.body.method, 'repaired'); // never "handoff" vs "swap"
+
+  const gone = await call('GET', '/api/me', { token: tokens.D });
+  assert.equal(gone.status, 410);
+
+  let changed = 0;
+  const recipients = [];
+  for (const n of names.filter((x) => x !== 'D')) {
+    const me = (await call('GET', '/api/me', { token: tokens[n] })).body;
+    recipients.push(me.draw.recipient.name);
+    assert.notEqual(me.draw.recipient.name, 'D');
+    if (me.draw.recipient.name !== draws[n]) {
+      changed++;
+      assert.equal(me.draw.updated, true);
+    } else {
+      assert.equal(me.draw.updated, false);
+    }
+  }
+  assert.equal(new Set(recipients).size, 5);
+  assert.ok(changed >= 1 && changed <= 2);
+});
+
+test('someone joining after the draw is spliced in', async () => {
+  const { call } = setup();
+  const { groupId, joinCode, adminToken, tokens } = await groupWith(call, ['A', 'B', 'C']);
+  await call('POST', '/api/admin/draw', { token: adminToken });
+  const late = await call('POST', `/api/groups/${groupId}/join`, { body: { code: joinCode, name: 'Late Larry' } });
+  assert.equal(late.status, 201);
+  const me = await call('GET', '/api/me', { token: late.body.token });
+  assert.ok(me.body.draw.recipient);
+  const recipients = [me.body.draw.recipient.name];
+  for (const n of ['A', 'B', 'C']) recipients.push((await call('GET', '/api/me', { token: tokens[n] })).body.draw.recipient.name);
+  assert.equal(new Set(recipients).size, 4);
+  assert.ok(recipients.includes('Late Larry'));
+});
+
+test('bad links and inputs get clear errors', async () => {
+  const { call } = setup();
+  const { groupId, adminToken, tokens } = await groupWith(call, ['A', 'B', 'C']);
+
+  assert.equal((await call('GET', '/api/me')).status, 401);
+  assert.equal((await call('GET', '/api/me', { token: adminToken })).status, 401);
+  assert.equal((await call('GET', '/api/admin', { token: tokens.A })).status, 401);
+  const tampered = tokens.A.slice(0, -2) + (tokens.A.endsWith('aa') ? 'bb' : 'aa');
+  assert.equal((await call('GET', '/api/me', { token: tampered })).status, 401);
+
+  const wrongCode = await call('POST', `/api/groups/${groupId}/join`, { body: { code: 'nope', name: 'X' } });
+  assert.equal(wrongCode.status, 404);
+
+  const noName = await call('POST', '/api/groups', { body: { name: '', organizerName: 'A', exchangeDate: SWAP_DAY, budget: 1 } });
+  assert.equal(noName.status, 400);
+  assert.equal(noName.body.error, 'Give your group a name.');
+
+  const noBudget = await call('POST', '/api/groups', {
+    body: { name: 'G', organizerName: 'A', exchangeDate: SWAP_DAY, budget: null },
+  });
+  assert.equal(noBudget.status, 400);
+
+  const pastDay = await call('POST', '/api/groups', {
+    body: { name: 'G', organizerName: 'A', exchangeDate: '2020-12-25', budget: 500 },
+  });
+  assert.equal(pastDay.status, 400);
+  assert.equal(pastDay.body.error, 'Pick a swap day that is today or later.');
+
+  const tooFew = await groupWith(call, ['X', 'Y']);
+  const drawTwo = await call('POST', '/api/admin/draw', { token: tooFew.adminToken });
+  assert.equal(drawTwo.status, 400);
+});
+
+test('the organizer cannot probe the draw by adding rules', async () => {
+  const { call } = setup();
+  const names = ['A', 'B', 'C', 'D', 'E', 'F', 'G'];
+  const { adminToken, tokens } = await groupWith(call, names);
+  await call('POST', '/api/admin/draw', { token: adminToken });
+
+  const drew = {};
+  for (const n of names) drew[n] = (await call('GET', '/api/me', { token: tokens[n] })).body.draw.recipient.name;
+  const admin = await call('GET', '/api/admin', { token: adminToken });
+  const id = Object.fromEntries(admin.body.people.map((p) => [p.name, p.id]));
+
+  // One rule that breaks the current draw, one that doesn't.
+  const breaking = ['A', drew.A];
+  const harmless = names
+    .flatMap((x) => names.map((y) => [x, y]))
+    .find(([x, y]) => x < y && drew[x] !== y && drew[y] !== x && !breaking.includes(x) && !breaking.includes(y));
+
+  const r1 = await call('POST', '/api/admin/rules', { token: adminToken, body: { a: id[breaking[0]], b: id[breaking[1]] } });
+  const r2 = await call('POST', '/api/admin/rules', { token: adminToken, body: { a: id[harmless[0]], b: id[harmless[1]] } });
+  assert.equal(r1.status, 200);
+  assert.deepEqual(r1.body, r2.body);
+
+  // And the broken pair really was fixed for the person who drew it.
+  const aNow = (await call('GET', '/api/me', { token: tokens.A })).body.draw.recipient.name;
+  assert.notEqual(aNow, breaking[1]);
+});
+
+test('a late wishlist save cannot bring back someone who was removed', async () => {
+  const { store, call } = setup();
+  const { groupId, adminToken, tokens } = await groupWith(call, ['A', 'B', 'C', 'D']);
+  const admin = await call('GET', '/api/admin', { token: adminToken });
+  const dId = admin.body.people.find((p) => p.name === 'D').id;
+  await call('POST', `/api/admin/people/${dId}/remove`, { token: adminToken });
+
+  // The save that raced the removal hits the store's "still active" check.
+  await assert.rejects(store.updateParticipant(groupId, dId, { wishlist: 'socks' }), (e) => e.code === 'GONE');
+  assert.equal((await call('PUT', '/api/me', { token: tokens.D, body: { wishlist: 'socks' } })).status, 410);
+  const after = await call('GET', '/api/admin', { token: adminToken });
+  assert.ok(!after.body.people.some((p) => p.name === 'D'));
+});
+
+test('duplicate names are refused', async () => {
+  const { call } = setup();
+  const { groupId, joinCode } = await groupWith(call, ['Riya', 'B', 'C']);
+  const dup = await call('POST', `/api/groups/${groupId}/join`, { body: { code: joinCode, name: 'riya' } });
+  assert.equal(dup.status, 409);
+});
+
+test('the Lambda handler serves the app and the API', async () => {
+  delete process.env.TABLE_NAME;
+  delete process.env.LOCAL_DB_FILE;
+  const { handler } = await import('../app/handler.mjs');
+  const page = await handler({ rawPath: '/', requestContext: { http: { method: 'GET' } } });
+  assert.equal(page.statusCode, 200);
+  assert.ok(Buffer.from(page.body, 'base64').toString().includes('<!DOCTYPE html>'));
+  assert.ok(page.headers['content-security-policy']);
+
+  const created = await handler({
+    rawPath: '/api/groups',
+    requestContext: { http: { method: 'POST' } },
+    headers: {},
+    body: JSON.stringify({ name: 'G', organizerName: 'O', exchangeDate: SWAP_DAY, budget: 300 }),
+  });
+  assert.equal(created.statusCode, 201);
+  assert.ok(JSON.parse(created.body).adminToken);
+
+  const missing = await handler({ rawPath: '/../template.yaml', requestContext: { http: { method: 'GET' } } });
+  assert.equal(missing.statusCode, 404);
+});
