@@ -316,6 +316,11 @@ export function createApi(store, { rng = Math.random, now = () => Date.now(), id
         made: guessers.length,
         right: guessers.filter((p) => p.guess === santaOf(group, p.participantId)).length,
       },
+      // Once everything is out in the open, totals are safe to show everyone.
+      gifts: {
+        sent: people.filter((p) => sentTo(p, group.assignments[p.participantId])).length,
+        arrived: people.filter((p) => arrivedFrom(p, santaOf(group, p.participantId))).length,
+      },
     };
   }
 

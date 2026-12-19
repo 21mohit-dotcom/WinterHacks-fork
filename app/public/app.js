@@ -1,3 +1,4 @@
+import { drawWrapped, wrappedBlob } from './wrapped.js?v=15';
 // Secret Santa, Sorted: the web app. No framework and no build step.
 // Pages live in the URL hash, so private links never reach server logs:
 //   #/                     start page
@@ -697,9 +698,66 @@ function revealHtml(reveal, myName) {
           : ''
       }
       ${guessTallyHtml(reveal.guesses)}
+      <div class="wrapped">
+        <canvas class="wrapped-card" width="1080" height="1350" role="img" aria-label="Your Santa Wrapped card: who your Santa was and how the exchange went"></canvas>
+        <div class="wrapped-side">
+          <h3>Your Santa Wrapped</h3>
+          <p class="panel-intro">A card of your exchange to share with the group chat.</p>
+          <div class="btn-row">
+            <button type="button" class="btn btn-primary" data-wrapped="share">Share my card</button>
+            <button type="button" class="btn btn-quiet" data-wrapped="save">Save picture</button>
+          </div>
+        </div>
+      </div>
       <h3>Who gave to whom</h3>
       ${loopsHtml(reveal.loops, myName)}
     </section>`;
+}
+
+function wrappedCard(data) {
+  return {
+    group: data.group.name,
+    me: data.me.name,
+    santa: data.reveal.santa,
+    gaveTo: data.draw?.recipient.name || '',
+    guess: data.reveal.guess,
+    people: data.people.length,
+    arrived: data.reveal.gifts?.arrived ?? 0,
+    guessedRight: data.reveal.guesses?.right ?? 0,
+  };
+}
+
+function wireWrapped(root, data) {
+  const canvas = root.querySelector('.wrapped-card');
+  if (!canvas) return;
+  const card = wrappedCard(data);
+  drawWrapped(canvas, card);
+  const fileName = `santa-wrapped-${data.group.name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'card'}.png`;
+  const save = (blob) => {
+    const url = URL.createObjectURL(blob);
+    const a = Object.assign(document.createElement('a'), { href: url, download: fileName });
+    document.body.append(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 2000);
+    toast('Card saved.');
+  };
+  root.querySelectorAll('[data-wrapped]').forEach((button) =>
+    button.addEventListener('click', async () => {
+      const blob = await wrappedBlob(card);
+      if (!blob) return toast("Couldn't make the picture. Try again.");
+      const file = new File([blob], fileName, { type: 'image/png' });
+      if (button.dataset.wrapped === 'share' && navigator.canShare?.({ files: [file] })) {
+        try {
+          await navigator.share({ files: [file], title: `${data.group.name}: my Secret Santa` });
+        } catch {
+          /* closed the share sheet */
+        }
+        return;
+      }
+      save(blob);
+    }),
+  );
 }
 
 function guessTallyHtml(g) {
@@ -1139,6 +1197,7 @@ async function renderMe(token, { quiet = false } = {}) {
     sessionStorage.setItem(`santa.celebrated.${groupId}`, '1');
     setTimeout(() => snowBurst(app.querySelector('.reveal-name')), 250);
   }
+  if (data.reveal) wireWrapped(app, data);
 
   const area = app.querySelector('.draw-area');
   const chatSlot = app.querySelector('#chat-slot');

@@ -632,6 +632,7 @@ test('people guess their Santa, and the reveal says who got it right', async () 
   const asha = await call('GET', '/api/me', { token: tokens.Asha });
   assert.deepEqual(asha.body.reveal.guess, { name: ashaSanta, right: true });
   assert.deepEqual(asha.body.reveal.guesses, { made: 2, right: 1 });
+  assert.deepEqual(asha.body.reveal.gifts, { sent: 0, arrived: 0 });
   const kabir = await call('GET', '/api/me', { token: tokens.Kabir });
   assert.equal(kabir.body.reveal.guess.right, false);
   const admin = await call('GET', '/api/admin', { token: adminToken });

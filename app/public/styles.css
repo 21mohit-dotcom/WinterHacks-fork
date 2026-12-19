@@ -656,6 +656,15 @@ main.wide { max-width: 64rem; }
 .guess-right { color: var(--pine-bright); }
 .guess-tally { margin: 6px 0 16px; }
 
+/* Santa Wrapped */
+.wrapped { display: grid; grid-template-columns: minmax(0, 260px) 1fr; gap: 20px; align-items: center; margin: 22px 0 26px; }
+.wrapped-card { width: 100%; height: auto; border-radius: 12px; box-shadow: 0 12px 40px rgba(0, 0, 0, 0.45); }
+.wrapped-side h3 { margin-bottom: 6px; }
+@media (max-width: 560px) {
+  .wrapped { grid-template-columns: 1fr; }
+  .wrapped-card { max-width: 300px; }
+}
+
 /* Gift tracking */
 .gift-block { margin-top: 18px; }
 .gift-block + .gift-block { margin-top: 22px; padding-top: 18px; border-top: 1px solid var(--rule); }
