@@ -9,6 +9,7 @@ import { newId, newSecret, hashSecret, makeToken, parseToken, secretMatches } fr
 import { ConflictError, GoneError } from './store.mjs';
 
 const MAX_PEOPLE = 150;
+const MAX_THREAD = 200;
 const DAY_MS = 86_400_000;
 const CURRENCIES = ['INR', 'USD', 'EUR', 'GBP'];
 
@@ -72,6 +73,17 @@ const expiryFor = (exchangeDate) => Math.floor((Date.parse(exchangeDate) + 45 * 
 
 const listNames = (names) =>
   names.length <= 1 ? names.join('') : `${names.slice(0, -1).join(', ')} and ${names[names.length - 1]}`;
+
+// Who drew this person. Only ever used server-side.
+const santaOf = (group, participantId) =>
+  Object.keys(group.assignments || {}).find((giver) => group.assignments[giver] === participantId) || null;
+
+// A conversation as one side sees it: their own messages and the other
+// side's, with no ids, so the person who was drawn never learns who asked.
+const threadFor = (messages, myRole) =>
+  messages
+    .sort((a, b) => a.at - b.at)
+    .map((m) => ({ mine: m.from === myRole, text: m.text, at: m.at }));
 
 export function createApi(store, { rng = Math.random, now = () => Date.now() } = {}) {
   async function withRetry(fn, attempts = 3) {
@@ -250,8 +262,15 @@ export function createApi(store, { rng = Math.random, now = () => Date.now() } =
     const people = await activePeople(group.groupId);
 
     let myDraw = null;
+    let chat = null;
     if (group.status === 'drawn') {
       const recipient = people.find((p) => p.participantId === group.assignments[me.participantId]);
+      const santaId = santaOf(group, me.participantId);
+      const [asSanta, withMySanta] = await Promise.all([
+        recipient ? store.listMessages(group.groupId, me.participantId, recipient.participantId) : [],
+        santaId ? store.listMessages(group.groupId, santaId, me.participantId) : [],
+      ]);
+      chat = { withRecipient: threadFor(asSanta, 'santa'), withSanta: threadFor(withMySanta, 'recipient') };
       if (recipient) {
         const changed = group.changedAt?.[me.participantId];
         myDraw = {
@@ -279,8 +298,50 @@ export function createApi(store, { rng = Math.random, now = () => Date.now() } =
           opened: Boolean(me.openedAt),
         },
         draw: myDraw,
+        chat,
       },
     };
+  }
+
+  // A Santa asks the person they drew something, or that person replies to
+  // (or writes to) their Santa. Each side only ever sees "you" and the other
+  // role, never a name, and the organizer has no way to read either.
+  async function sendMessage(req) {
+    const { group, me } = await asParticipant(req);
+    if (group.status !== 'drawn') throw new HttpError(409, "Names haven't been drawn yet.");
+    const body = text(req.body.text, { max: 500, required: true, missing: 'Write your message first.', label: 'Message' });
+
+    let giver;
+    let recipient;
+    let from;
+    if (req.body.to === 'recipient') {
+      giver = me.participantId;
+      recipient = group.assignments[giver];
+      from = 'santa';
+    } else if (req.body.to === 'santa') {
+      giver = santaOf(group, me.participantId);
+      recipient = me.participantId;
+      from = 'recipient';
+    } else {
+      throw new HttpError(400, 'Choose who the message is for.');
+    }
+    if (!giver || !recipient) throw new HttpError(409, 'There is nobody to send that to right now.');
+
+    const thread = await store.listMessages(group.groupId, giver, recipient);
+    if (thread.length >= MAX_THREAD) {
+      throw new HttpError(429, `This conversation has reached ${MAX_THREAD} messages.`);
+    }
+    await store.addMessage({
+      groupId: group.groupId,
+      giver,
+      recipient,
+      from,
+      text: body,
+      at: now(),
+      id: newId(6),
+      expiresAt: group.expiresAt,
+    });
+    return { status: 201, body: { ok: true } };
   }
 
   async function updateMe(req) {
@@ -454,6 +515,7 @@ export function createApi(store, { rng = Math.random, now = () => Date.now() } =
     ['GET', /^\/api\/me$/, getMe],
     ['PUT', /^\/api\/me$/, updateMe],
     ['POST', /^\/api\/me\/opened$/, markOpened],
+    ['POST', /^\/api\/me\/messages$/, sendMessage],
     ['GET', /^\/api\/admin$/, getAdmin],
     ['POST', /^\/api\/admin\/rules$/, addRule],
     ['POST', /^\/api\/admin\/rules\/delete$/, deleteRule],

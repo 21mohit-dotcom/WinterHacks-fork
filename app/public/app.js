@@ -569,6 +569,103 @@ function drawAreaHtml({ group, me, draw, people }) {
     ${hint ? `<p class="ship-hint" ${sealed ? 'hidden' : ''}>${esc(hint)}</p>` : ''}`;
 }
 
+// ---- Anonymous questions -----------------------------------------------------
+
+const SUGGESTED_QUESTIONS = [
+  'What size do you wear?',
+  "Anything you can't eat or are allergic to?",
+  "What's something you've wanted for ages?",
+  'Useful or fun: which would you rather get?',
+];
+
+function threadHtml(messages, { them, empty }) {
+  if (!messages.length) return `<p class="thread-empty">${esc(empty)}</p>`;
+  return `<ol class="thread">${messages
+    .map(
+      (m) => `
+      <li class="msg${m.mine ? ' msg-mine' : ''}">
+        <span class="msg-who">${esc(m.mine ? 'You' : them)}</span>
+        <p>${esc(m.text)}</p>
+      </li>`,
+    )
+    .join('')}</ol>`;
+}
+
+const recipientThread = (data) =>
+  threadHtml(data.chat.withRecipient, {
+    them: data.draw.recipient.name,
+    empty: `${data.draw.recipient.name} sees your questions as coming from "your Santa", never from you.`,
+  });
+
+const santaThread = (data) =>
+  threadHtml(data.chat.withSanta, {
+    them: 'Your Santa',
+    empty: "Your Santa hasn't asked anything yet. You can write to them too, say if you've moved flats.",
+  });
+
+function chatHtml(data, sealed) {
+  const name = data.draw.recipient.name;
+  return `
+    <section class="panel chat" aria-labelledby="chat-title">
+      <h2 id="chat-title">Questions</h2>
+      <p class="panel-intro">Ask without giving yourself away. Only the two people in a conversation can read it. The organizer can't.</p>
+
+      <div class="chat-block" data-needs-open ${sealed ? 'hidden' : ''}>
+        <h3>Ask ${esc(name)}</h3>
+        <div data-thread="recipient">${recipientThread(data)}</div>
+        <form class="chat-form" data-to="recipient" novalidate>
+          <div class="chips" role="group" aria-label="Question ideas">
+            ${SUGGESTED_QUESTIONS.map((q) => `<button type="button" class="chip" data-suggest="${esc(q)}">${esc(q)}</button>`).join('')}
+          </div>
+          <label class="visually-hidden" for="ask-recipient">Your question for ${esc(name)}</label>
+          <textarea id="ask-recipient" name="text" maxlength="500" placeholder="Ask ${esc(name)} something"></textarea>
+          <p class="form-error" role="alert"></p>
+          <div class="btn-row"><button class="btn btn-primary" type="submit">Ask anonymously</button></div>
+        </form>
+      </div>
+
+      <div class="chat-block">
+        <h3>Your Santa</h3>
+        <div data-thread="santa">${santaThread(data)}</div>
+        <form class="chat-form" data-to="santa" novalidate>
+          <label class="visually-hidden" for="ask-santa">Your message to your Santa</label>
+          <textarea id="ask-santa" name="text" maxlength="500" placeholder="Reply to your Santa"></textarea>
+          <p class="form-error" role="alert"></p>
+          <div class="btn-row"><button class="btn" type="submit">Send to my Santa</button></div>
+        </form>
+      </div>
+    </section>`;
+}
+
+function wireChat(root, token, afterSend) {
+  root.querySelectorAll('[data-suggest]').forEach((chip) => {
+    chip.addEventListener('click', () => {
+      const area = chip.closest('form').querySelector('textarea');
+      area.value = chip.dataset.suggest;
+      area.focus();
+    });
+  });
+  root.querySelectorAll('.chat-form').forEach((form) => {
+    form.addEventListener('submit', async (event) => {
+      event.preventDefault();
+      const error = form.querySelector('.form-error');
+      error.textContent = '';
+      const area = form.querySelector('textarea');
+      await busy(form.querySelector('[type=submit]'), 'Sending…', async () => {
+        try {
+          await api('/me/messages', { method: 'POST', token, body: { to: form.dataset.to, text: area.value } });
+          area.value = '';
+          area.blur();
+          toast(form.dataset.to === 'recipient' ? "Sent. They won't know it was you." : 'Sent to your Santa.');
+          await afterSend();
+        } catch (err) {
+          error.textContent = err.message;
+        }
+      });
+    });
+  });
+}
+
 async function renderMe(token, { quiet = false } = {}) {
   const ticket = begin();
   if (!quiet) show('<p class="loading">Loading…</p>');
@@ -604,6 +701,8 @@ async function renderMe(token, { quiet = false } = {}) {
     }
 
     <section class="draw-area" aria-label="Your draw">${drawAreaHtml(data)}</section>
+
+    <div id="chat-slot">${data.draw ? chatHtml(data, !me.opened || data.draw.updated) : ''}</div>
 
     <section class="panel">
       <h2>Your wishlist</h2>
@@ -643,10 +742,12 @@ async function renderMe(token, { quiet = false } = {}) {
   wireCopy();
 
   const area = app.querySelector('.draw-area');
+  const chatSlot = app.querySelector('#chat-slot');
   const wireArea = () =>
     wireEnvelope(area, async () => {
       area.querySelector('.ship-hint')?.removeAttribute('hidden');
       area.querySelector('.banner')?.remove();
+      chatSlot.querySelector('[data-needs-open]')?.removeAttribute('hidden');
       try {
         await api('/me/opened', { method: 'POST', token });
       } catch {
@@ -672,27 +773,66 @@ async function renderMe(token, { quiet = false } = {}) {
     });
   });
 
-  // While waiting for the draw, check every few seconds and swap in the
-  // envelope when it arrives, without touching a half-typed wishlist.
-  if (!data.draw) {
-    startPolling(async () => {
-      try {
-        const fresh = await api('/me', { token });
-        if (!isCurrent(ticket)) return;
-        if (fresh.draw) {
-          stopPolling();
-          area.innerHTML = drawAreaHtml(fresh);
-          wireArea();
-          toast('Names are drawn. Your envelope is here.');
-        } else if (fresh.people.length !== data.people.length) {
-          data = fresh;
-          area.innerHTML = drawAreaHtml(fresh);
-        }
-      } catch {
-        /* try again next tick */
+  const mountChat = (d) => {
+    chatSlot.innerHTML = d.draw ? chatHtml(d, !d.me.opened || d.draw.updated) : '';
+    wireChat(chatSlot, token, poll);
+  };
+
+  // Check every few seconds: swap in the envelope when names are drawn (or
+  // the draw changes), and pick up new questions and replies. Only the parts
+  // that changed are redrawn, so a half-typed wishlist or message survives.
+  let current = data;
+  async function poll() {
+    let fresh;
+    try {
+      fresh = await api('/me', { token });
+    } catch (err) {
+      if (err.status === 401 || err.status === 410) {
+        stopPolling();
+        if (isCurrent(ticket)) showProblem(err);
       }
-    });
+      return;
+    }
+    if (!isCurrent(ticket)) return;
+    const before = current;
+    current = fresh;
+
+    if (!fresh.draw) {
+      if (before.draw || fresh.people.length !== before.people.length) {
+        area.innerHTML = drawAreaHtml(fresh);
+        chatSlot.innerHTML = '';
+      }
+      return;
+    }
+    const drawChanged =
+      !before.draw ||
+      before.draw.recipient.name !== fresh.draw.recipient.name ||
+      (fresh.draw.updated && !before.draw.updated);
+    if (drawChanged) {
+      area.innerHTML = drawAreaHtml(fresh);
+      wireArea();
+      mountChat(fresh);
+      toast(before.draw ? 'Your draw changed. Open your envelope again.' : 'Names are drawn. Your envelope is here.');
+      return;
+    }
+
+    const fromThem = (thread) => thread.filter((m) => !m.mine).length;
+    if (fromThem(fresh.chat.withSanta) > fromThem(before.chat.withSanta)) toast('New message from your Santa.');
+    if (fromThem(fresh.chat.withRecipient) > fromThem(before.chat.withRecipient)) {
+      toast(`${fresh.draw.recipient.name} replied.`);
+    }
+    const recipientBox = chatSlot.querySelector('[data-thread="recipient"]');
+    const santaBox = chatSlot.querySelector('[data-thread="santa"]');
+    if (recipientBox && JSON.stringify(before.chat.withRecipient) !== JSON.stringify(fresh.chat.withRecipient)) {
+      recipientBox.innerHTML = recipientThread(fresh);
+    }
+    if (santaBox && JSON.stringify(before.chat.withSanta) !== JSON.stringify(fresh.chat.withSanta)) {
+      santaBox.innerHTML = santaThread(fresh);
+    }
   }
+
+  wireChat(chatSlot, token, poll);
+  startPolling(poll);
 }
 
 // ---- Organizer page --------------------------------------------------------

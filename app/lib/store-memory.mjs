@@ -5,10 +5,12 @@ import { dirname } from 'node:path';
 import { ConflictError, GoneError } from './store.mjs';
 
 export function createMemoryStore({ file } = {}) {
-  let db = { groups: {}, participants: {} };
+  let db = { groups: {}, participants: {}, messages: {} };
   if (file && existsSync(file)) {
     db = JSON.parse(readFileSync(file, 'utf8'));
+    db.messages ??= {};
   }
+  const threadKey = (groupId, giver, recipient) => `${groupId}|${giver}|${recipient}`;
   const save = () => {
     if (!file) return;
     mkdirSync(dirname(file), { recursive: true });
@@ -49,6 +51,17 @@ export function createMemoryStore({ file } = {}) {
       if (!current || current.active !== true) throw new GoneError();
       Object.assign(current, clone(fields));
       save();
+    },
+
+    // Anonymous questions between a Santa and the person they drew. One
+    // thread per pair, so a changed draw starts a fresh conversation.
+    async addMessage(message) {
+      (db.messages[threadKey(message.groupId, message.giver, message.recipient)] ??= []).push(clone(message));
+      save();
+    },
+
+    async listMessages(groupId, giver, recipient) {
+      return (db.messages[threadKey(groupId, giver, recipient)] || []).map(clone);
     },
 
     // Write the group (only if nobody else changed it since we read it)

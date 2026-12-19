@@ -1,6 +1,8 @@
 // DynamoDB store. Single table:
 //   pk = GROUP#<groupId>  sk = META            -> group settings, rules, the draw
 //   pk = GROUP#<groupId>  sk = P#<participant> -> one item per person
+//   pk = GROUP#<groupId>  sk = MSG#<giver>#<recipient>#<time>#<id>
+//                                              -> anonymous questions, per pair
 // The AWS SDK v3 ships with the Lambda Node.js runtime, so nothing to bundle.
 import { DynamoDBClient } from '@aws-sdk/client-dynamodb';
 import {
@@ -109,6 +111,39 @@ export function createDynamoStore(tableName) {
         if (err.name === 'ConditionalCheckFailedException') throw new GoneError();
         throw err;
       }
+    },
+
+    async addMessage(message) {
+      const at = String(message.at).padStart(15, '0');
+      await doc.send(
+        new PutCommand({
+          TableName: tableName,
+          Item: {
+            pk: `GROUP#${message.groupId}`,
+            sk: `MSG#${message.giver}#${message.recipient}#${at}#${message.id}`,
+            ...message,
+          },
+        }),
+      );
+    },
+
+    async listMessages(groupId, giver, recipient) {
+      const items = [];
+      let ExclusiveStartKey;
+      do {
+        const res = await doc.send(
+          new QueryCommand({
+            TableName: tableName,
+            KeyConditionExpression: 'pk = :pk AND begins_with(sk, :p)',
+            ExpressionAttributeValues: { ':pk': `GROUP#${groupId}`, ':p': `MSG#${giver}#${recipient}#` },
+            ConsistentRead: true,
+            ExclusiveStartKey,
+          }),
+        );
+        items.push(...res.Items.map(strip));
+        ExclusiveStartKey = res.LastEvaluatedKey;
+      } while (ExclusiveStartKey);
+      return items;
     },
 
     // Optimistic locking on the group's version number, in one transaction

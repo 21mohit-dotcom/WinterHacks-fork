@@ -293,3 +293,98 @@ test('the Lambda handler serves the app and the API', async () => {
   const missing = await handler({ rawPath: '/../template.yaml', requestContext: { http: { method: 'GET' } } });
   assert.equal(missing.statusCode, 404);
 });
+
+// ---- Anonymous questions -------------------------------------------------------
+
+// Who each person drew, read the way the app does: from their own pages.
+async function drawMap(call, tokens) {
+  const map = {};
+  for (const [name, token] of Object.entries(tokens)) {
+    map[name] = (await call('GET', '/api/me', { token })).body.draw.recipient.name;
+  }
+  return map;
+}
+
+test('a Santa can ask the person they drew, who sees "your Santa" and can reply', async () => {
+  const { call } = setup();
+  const { adminToken, tokens } = await groupWith(call, ['Asha', 'Kabir', 'Meera', 'Rohan']);
+  await call('POST', '/api/admin/draw', { token: adminToken });
+  const drew = await drawMap(call, tokens);
+  const giftee = drew.Asha;
+
+  const asked = await call('POST', '/api/me/messages', {
+    token: tokens.Asha,
+    body: { to: 'recipient', text: 'What size do you wear?' },
+  });
+  assert.equal(asked.status, 201, JSON.stringify(asked.body));
+
+  const theirs = await call('GET', '/api/me', { token: tokens[giftee] });
+  assert.deepEqual(
+    theirs.body.chat.withSanta.map(({ mine, text }) => ({ mine, text })),
+    [{ mine: false, text: 'What size do you wear?' }],
+  );
+  // Nothing in the giftee's view says who asked.
+  assert.ok(!JSON.stringify(theirs.body.chat).includes('Asha'));
+
+  const replied = await call('POST', '/api/me/messages', { token: tokens[giftee], body: { to: 'santa', text: 'Medium!' } });
+  assert.equal(replied.status, 201);
+  const mine = await call('GET', '/api/me', { token: tokens.Asha });
+  assert.deepEqual(
+    mine.body.chat.withRecipient.map(({ mine: m, text }) => ({ mine: m, text })),
+    [
+      { mine: true, text: 'What size do you wear?' },
+      { mine: false, text: 'Medium!' },
+    ],
+  );
+
+  // Everyone else sees none of it.
+  for (const name of Object.keys(tokens).filter((n) => n !== 'Asha' && n !== giftee)) {
+    const other = await call('GET', '/api/me', { token: tokens[name] });
+    assert.ok(!JSON.stringify(other.body).includes('What size'));
+  }
+});
+
+test('the organizer can never read the questions', async () => {
+  const { call } = setup();
+  const { adminToken, tokens } = await groupWith(call, ['A', 'B', 'C', 'D']);
+  await call('POST', '/api/admin/draw', { token: adminToken });
+  await call('POST', '/api/me/messages', { token: tokens.A, body: { to: 'recipient', text: 'Secret question here' } });
+  const admin = await call('GET', '/api/admin', { token: adminToken });
+  assert.ok(!JSON.stringify(admin.body).includes('Secret question'));
+});
+
+test('questions need a draw, some text and a valid target', async () => {
+  const { call } = setup();
+  const { adminToken, tokens } = await groupWith(call, ['A', 'B', 'C']);
+  const early = await call('POST', '/api/me/messages', { token: tokens.A, body: { to: 'recipient', text: 'Hi' } });
+  assert.equal(early.status, 409);
+  await call('POST', '/api/admin/draw', { token: adminToken });
+  const empty = await call('POST', '/api/me/messages', { token: tokens.A, body: { to: 'recipient', text: '   ' } });
+  assert.equal(empty.status, 400);
+  const nowhere = await call('POST', '/api/me/messages', { token: tokens.A, body: { to: 'organizer', text: 'Hi' } });
+  assert.equal(nowhere.status, 400);
+  const long = await call('POST', '/api/me/messages', { token: tokens.A, body: { to: 'santa', text: 'x'.repeat(501) } });
+  assert.equal(long.status, 400);
+  const noToken = await call('POST', '/api/me/messages', { body: { to: 'santa', text: 'Hi' } });
+  assert.equal(noToken.status, 401);
+});
+
+test('a changed draw starts a fresh conversation', async () => {
+  const { call } = setup();
+  const { adminToken, tokens } = await groupWith(call, ['A', 'B', 'C', 'D', 'E']);
+  await call('POST', '/api/admin/draw', { token: adminToken });
+  await call('POST', '/api/me/messages', { token: tokens.A, body: { to: 'recipient', text: 'Old question' } });
+  const before = (await call('GET', '/api/me', { token: tokens.A })).body;
+  assert.equal(before.chat.withRecipient.length, 1);
+
+  // Redraw until A's recipient changes, then the old thread is gone from A's page.
+  for (let i = 0; i < 30; i++) {
+    await call('POST', '/api/admin/draw', { token: adminToken, body: { redraw: true } });
+    const after = (await call('GET', '/api/me', { token: tokens.A })).body;
+    if (after.draw.recipient.name !== before.draw.recipient.name) {
+      assert.equal(after.chat.withRecipient.length, 0);
+      return;
+    }
+  }
+  assert.fail('redraw never changed the recipient');
+});
