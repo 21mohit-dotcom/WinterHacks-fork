@@ -1,6 +1,8 @@
-// Snow. It falls in front of the page and settles wherever it lands: on the
-// tops of boxes, buttons and fields, along lines, on the letters of words
-// themselves, and along the bottom of the window. Sweeping the pointer (or a
+// Snow. It falls in front of the page and settles only where real snow could
+// rest: on the tops of boxes, buttons and fields, along lines, on the level
+// tops of letters (the bar of a T, the tip of a stem, the dot of an i, the
+// crest of a big round letter, never their curves or slopes), and along the
+// bottom of the window. Sweeping the pointer (or a
 // finger) through it pushes it aside; a click or tap knocks it loose, and it
 // flies, falls and settles again. A soft light follows the pointer.
 //
@@ -23,11 +25,18 @@ const BOXES = [
 const TEXT_ROOTS = '#app, .topbar, .footer';
 const TEXT_SKIP = 'script, style, textarea, select, option, svg, .visually-hidden, dialog, .postmark, .stamp';
 const MAX_WORDS = 900;
+// Only display-size words hold snow. On body text every letter's top sits at
+// the same height, so snow there just smudges the words.
+const TEXT_MIN = 20;
 
 const CELL = 3; // width of one pile column on a box, in CSS pixels
 const CELL_T = 2; // and on a word, where letters need the detail
 const GROUND_MAX = 12; // low, so text scrolling past stays readable
 const SLOPE = 2.4; // steepest step snow can rest on between neighbouring columns
+const SLOPE_T = 1.4; // the same on a letter, where columns are narrower
+const LEVEL = 0.5; // how far a letter's top may wander and still count as level
+const FINE = 3; // letters are measured at 3x, so a gentle curve isn't mistaken for flat
+const LIGHT_SURFACE = '.envelope'; // paper: snow there needs an edge to show
 const LIGHT = 240; // radius of the pointer's light on the snow
 const EMPTY = 1e6; // a column with nothing to land on (the gap between letters)
 const BUCKET = 32; // landing checks only look at surfaces in the same 32px strip
@@ -67,14 +76,13 @@ function seed(n, max) {
   return h;
 }
 
-// A light dusting on the flat tops of letters, none on their steep sides.
-function seedLetters(base, max) {
-  const h = new Float32Array(base.length);
-  for (let i = 0; i < base.length; i++) {
-    if (base[i] >= EMPTY) continue;
-    const l = base[i - 1] ?? EMPTY;
-    const r = base[i + 1] ?? EMPTY;
-    if (l < EMPTY && r < EMPTY && Math.abs(l - r) <= 2) h[i] = max * rand(0.3, 0.65);
+// A small mound on most ledges of a word, thinning out toward each end.
+function seedLetters(runs, n, max) {
+  const h = new Float32Array(n);
+  for (const [a, b] of runs) {
+    if (Math.random() < 0.2) continue;
+    const fill = max * rand(0.35, 0.75);
+    for (let i = a; i <= b; i++) h[i] = Math.min(fill, SLOPE_T * 0.7 * (Math.min(i - a, b - i) + 1));
   }
   return h;
 }
@@ -98,25 +106,37 @@ function collectBoxes() {
       const base = `${routeKey()}|${el.tagName}.${el.className}`;
       const nth = (seen.get(base) || 0) + 1;
       seen.set(base, nth);
-      boxes.push({ el, key: `${base}|${nth}`, max, inset, isPanel: el.classList.contains('panel') });
+      boxes.push({
+        el,
+        key: `${base}|${nth}`,
+        max,
+        inset,
+        isPanel: el.classList.contains('panel'),
+        light: !!el.parentElement?.closest(LIGHT_SURFACE),
+      });
     }
   }
 }
 
-// The top of the ink in each 2px column of a word, measured by drawing the
-// word off-screen in the same font. Cached, so re-scanning a page is cheap.
+// Where snow can rest on a word: its ledges. The word is drawn off-screen in
+// the same font to find the top of the ink in each 2px column; a ledge is a
+// stretch where that top stays level and is wide enough to hold snow. Every
+// other column is left empty, so flakes fall past curves and slopes. Cached,
+// so re-scanning a page is cheap.
 const profiles = new Map();
 const probe = document.createElement('canvas');
 const pctx = probe.getContext('2d', { willReadFrequently: true });
 
-function letterTops(word, font, spacing, width, height) {
+function letterTops(word, font, spacing, width, height, size) {
   const key = `${font}|${spacing}|${Math.round(width)}|${Math.round(height)}|${word}`;
   if (profiles.has(key)) return profiles.get(key);
-  const w = Math.ceil(width) + 2;
-  const hgt = Math.ceil(height) + 2;
+  const w = Math.ceil(width * FINE) + 2;
+  const hgt = Math.ceil(height * FINE) + 2;
   if (probe.width < w) probe.width = w;
   if (probe.height < hgt) probe.height = hgt;
+  pctx.setTransform(1, 0, 0, 1, 0, 0);
   pctx.clearRect(0, 0, probe.width, probe.height);
+  pctx.setTransform(FINE, 0, 0, FINE, 0, 0);
   pctx.font = font;
   if ('letterSpacing' in pctx) pctx.letterSpacing = spacing;
   pctx.textBaseline = 'alphabetic';
@@ -126,34 +146,54 @@ function letterTops(word, font, spacing, width, height) {
   const data = pctx.getImageData(0, 0, w, hgt).data;
 
   const n = Math.max(1, Math.floor(width / CELL_T));
-  const base = new Float32Array(n);
-  let depth = 0;
-  let inked = false;
+  const ink = new Float32Array(n);
+  // Each column's top is the average across its width, and a column only
+  // counts if ink covers most of it: the rounded edge of a stem or the side
+  // of a curve isn't somewhere snow can sit.
   for (let i = 0; i < n; i++) {
-    let top = EMPTY;
-    const xa = i * CELL_T;
-    for (let y = 0; y < hgt && top === EMPTY; y++) {
-      for (let x = xa; x < xa + CELL_T; x++) {
+    const xa = Math.floor(i * CELL_T * FINE);
+    const xb = Math.min(w, Math.floor((i + 1) * CELL_T * FINE));
+    let sum = 0;
+    let hits = 0;
+    for (let x = xa; x < xb; x++) {
+      for (let y = 0; y < hgt; y++) {
         if (data[(y * w + x) * 4 + 3] > 110) {
-          top = y;
+          sum += y;
+          hits++;
           break;
         }
       }
     }
-    base[i] = top;
-    if (top < EMPTY) {
-      inked = true;
-      depth = Math.max(depth, top);
-    }
+    ink[i] = hits * 3 >= (xb - xa) * 2 ? sum / hits / FINE : EMPTY;
   }
+
+  const base = new Float32Array(n).fill(EMPTY);
   const runs = [];
-  for (let i = 0; i < n; i++) {
-    if (base[i] >= EMPTY) continue;
-    const start = i;
-    while (i + 1 < n && base[i + 1] < EMPTY) i++;
-    runs.push([start, i]);
+  const minCols = Math.ceil(Math.max(5, size * 0.12) / CELL_T);
+  let depth = 0;
+  for (let i = 0; i < n; ) {
+    if (ink[i] >= EMPTY) {
+      i++;
+      continue;
+    }
+    let lo = ink[i];
+    let hi = ink[i];
+    let j = i + 1;
+    while (j < n && ink[j] < EMPTY && Math.max(hi, ink[j]) - Math.min(lo, ink[j]) <= LEVEL) {
+      lo = Math.min(lo, ink[j]);
+      hi = Math.max(hi, ink[j]);
+      j++;
+    }
+    if (j - i < minCols) {
+      i++; // too narrow: try the next column as the start
+      continue;
+    }
+    for (let k = i; k < j; k++) base[k] = ink[k];
+    runs.push([i, j - 1]);
+    depth = Math.max(depth, hi);
+    i = j;
   }
-  const profile = inked ? { base, runs, depth } : null;
+  const profile = runs.length ? { base, runs, depth } : null;
   profiles.set(key, profile);
   return profile;
 }
@@ -180,13 +220,13 @@ function collectText() {
       if (!visible(el)) continue;
       const cs = getComputedStyle(el);
       const size = parseFloat(cs.fontSize);
-      if (size < 13 || cs.color === 'rgba(0, 0, 0, 0)') continue;
+      if (size < TEXT_MIN || cs.color === 'rgba(0, 0, 0, 0)') continue;
 
       let owner = byElement.get(el);
       if (!owner) {
         const r = el.getBoundingClientRect();
         if (!r.width) continue;
-        owner = { el, r, words: [] };
+        owner = { el, r, words: [], light: !!el.closest(LIGHT_SURFACE) };
         byElement.set(el, owner);
       }
       const font = `${cs.fontStyle} ${cs.fontWeight} ${cs.fontSize} ${cs.fontFamily}`;
@@ -201,7 +241,7 @@ function collectText() {
         const r = rects[0];
         if (r.width < 4 || r.height < 8) continue;
         const word = cs.textTransform === 'uppercase' ? match[0].toUpperCase() : match[0];
-        const profile = letterTops(word, font, spacing, r.width, r.height);
+        const profile = letterTops(word, font, spacing, r.width, r.height, size);
         if (!profile) continue;
         const nth = (counts.get(word) || 0) + 1;
         counts.set(word, nth);
@@ -251,7 +291,7 @@ function geometry() {
     } else {
       pile.h = resample(pile.h, n);
     }
-    out.push({ s: b, r, left: r.left + inset, top: r.top, width, cell: width / n, base: null, runs: [[0, n - 1]], depth: 0, pile, max: b.max });
+    out.push({ s: b, r, left: r.left + inset, top: r.top, width, cell: width / n, base: null, runs: [[0, n - 1]], depth: 0, pile, max: b.max, light: b.light });
   }
   for (const o of owners) {
     if (!o.el.isConnected) continue;
@@ -262,10 +302,10 @@ function geometry() {
       if (top > H + 10 || top + w.depth < -10) continue;
       let pile = piles.get(w.key);
       if (!pile || pile.h.length !== w.base.length) {
-        pile = { h: seedLetters(w.base, w.max), spill: 0 };
+        pile = { h: seedLetters(w.runs, w.base.length, w.max), spill: 0 };
         piles.set(w.key, pile);
       }
-      out.push({ left: r.left + w.dx, top, width: w.width, cell: CELL_T, base: w.base, runs: w.runs, depth: w.depth, pile, max: w.max });
+      out.push({ left: r.left + w.dx, top, width: w.width, cell: CELL_T, base: w.base, runs: w.runs, depth: w.depth, pile, max: w.max, light: o.light });
     }
   }
   out.push({
@@ -328,23 +368,23 @@ function shed(g, x, y) {
   bits.push({ x, y, vx: rand(-0.35, 0.35), vy: 0.2, s: 2 });
 }
 
-// Snow slides until it can rest: into soft mounds on a box, onto the flat
-// tops of letters, and off the ends of each, where it drops to whatever is
-// below.
+// Snow slides until it can rest: into soft mounds on a box or a ledge, and
+// off the ends of each, where it drops to whatever is below.
 function settle(g) {
   const { h } = g.pile;
   const n = h.length;
+  const slope = g.base ? SLOPE_T : SLOPE;
   for (let i = 0; i < n - 1; i++) {
     const b0 = baseAt(g, i);
     const b1 = baseAt(g, i + 1);
     if (b0 >= EMPTY || b1 >= EMPTY) continue;
     const d = b1 - h[i + 1] - (b0 - h[i]); // > 0 when column i stands higher
-    if (d > SLOPE && h[i] > 0) {
-      const move = Math.min(h[i], (d - SLOPE) * 0.25);
+    if (d > slope && h[i] > 0) {
+      const move = Math.min(h[i], (d - slope) * 0.25);
       h[i] -= move;
       h[i + 1] += move;
-    } else if (d < -SLOPE && h[i + 1] > 0) {
-      const move = Math.min(h[i + 1], (-d - SLOPE) * 0.25);
+    } else if (d < -slope && h[i + 1] > 0) {
+      const move = Math.min(h[i + 1], (-d - slope) * 0.25);
       h[i + 1] -= move;
       h[i] += move;
     }
@@ -357,7 +397,7 @@ function settle(g) {
       shed(g, g.left + (i + 0.5) * g.cell, g.top + baseAt(g, i) - h[i]);
     }
   }
-  const edge = g.base ? g.max * 0.6 : SLOPE * 1.5;
+  const edge = slope * (g.base ? 1 : 1.5);
   for (const [a, b] of g.runs) {
     for (const [end, x] of [
       [a, g.left + a * g.cell - 1],
@@ -493,6 +533,16 @@ window.addEventListener('snowburst', (event) => {
 
 // ---- Drawing -----------------------------------------------------------------
 
+// The top of the snow from column a to b, as a smooth curve.
+function snowTop(g, a, b) {
+  const { h } = g.pile;
+  const x = (i) => g.left + (i + 0.5) * g.cell;
+  const y = (i) => g.top + baseAt(g, i) - h[i];
+  ctx.lineTo(x(a), y(a));
+  for (let i = a + 1; i < b; i++) ctx.quadraticCurveTo(x(i), y(i), (x(i) + x(i + 1)) / 2, (y(i) + y(i + 1)) / 2);
+  if (b > a) ctx.lineTo(x(b), y(b));
+}
+
 function drawPile(g, edgeOnly) {
   const { h } = g.pile;
   for (const [a, b] of g.runs) {
@@ -503,24 +553,20 @@ function drawPile(g, edgeOnly) {
       // Just the top of the snow, so it still reads on white paper. Only
       // where there is snow: bare letters get no outline.
       ctx.beginPath();
-      let drawing = false;
       for (let i = a; i <= b; i++) {
-        if (h[i] < 0.6) {
-          drawing = false;
-          continue;
-        }
-        const x = g.left + (i + 0.5) * g.cell;
-        const y = g.top + baseAt(g, i) - h[i];
-        if (drawing) ctx.lineTo(x, y);
-        else ctx.moveTo(x, y);
-        drawing = true;
+        if (h[i] < 0.6) continue;
+        let j = i;
+        while (j < b && h[j + 1] >= 0.6) j++;
+        ctx.moveTo(g.left + (i + 0.5) * g.cell, g.top + baseAt(g, i) - h[i]);
+        snowTop(g, i, j);
+        i = j;
       }
       ctx.stroke();
       continue;
     }
     ctx.beginPath();
     ctx.moveTo(g.left + a * g.cell, g.top + baseAt(g, a));
-    for (let i = a; i <= b; i++) ctx.lineTo(g.left + (i + 0.5) * g.cell, g.top + baseAt(g, i) - h[i]);
+    snowTop(g, a, b);
     ctx.lineTo(g.left + (b + 1) * g.cell, g.top + baseAt(g, b));
     if (g.base) for (let i = b; i >= a; i--) ctx.lineTo(g.left + (i + 0.5) * g.cell, g.top + g.base[i]);
     ctx.closePath();
@@ -555,7 +601,7 @@ function draw(geo) {
   ctx.strokeStyle = 'rgba(118, 146, 190, 0.55)';
   ctx.lineWidth = 0.9;
   ctx.lineJoin = 'round';
-  for (const g of geo) if (!g.isGround) drawPile(g, true);
+  for (const g of geo) if (g.light) drawPile(g, true);
 
   ctx.fillStyle = '#d6e2f3';
   for (const f of flakes) {
