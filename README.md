@@ -294,7 +294,7 @@ template.yaml           AWS SAM template
 - Fonts: [Big Shoulders Display](https://fonts.google.com/specimen/Big+Shoulders+Display)
   and [Atkinson Hyperlegible](https://fonts.google.com/specimen/Atkinson+Hyperlegible),
   both under the SIL Open Font License, loaded from Google Fonts
-- AI coding tools: an AI coding assistant helped write the code, tests and docs
+- AI tools were used during development
 
 ## License
 
