@@ -77,7 +77,7 @@ or a private window to join as a friend. To run it without AWS: `npm run dev`
 
 ## AI tools used
 
-Claude Code (Anthropic) was used to write the code, tests and documentation.
+An AI coding assistant was used to help write the code, tests and documentation.
 
 ## What's next
 
