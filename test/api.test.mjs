@@ -8,7 +8,10 @@ const SWAP_DAY = new Date(Date.now() + 30 * 86_400_000).toISOString().slice(0, 1
 
 function setup() {
   const store = createMemoryStore();
-  const api = createApi(store);
+  // Each reading is a millisecond later, as real requests are. With the real
+  // clock, a test can open an envelope and change the draw in the same instant.
+  let clock = Date.now();
+  const api = createApi(store, { now: () => ++clock });
   const call = async (method, path, { token, body, query } = {}) => {
     const res = await api({
       method,
