@@ -23,7 +23,9 @@ live in another city. The organizer can run everything but can never see the
 draw. Stuck Santas get gift ideas under the budget from Amazon Bedrock. Santas
 can ask their person questions anonymously and mark the gift sent (the
 recipient taps "It arrived"). Everyone can lock in a guess at who drew them,
-and on swap day the organizer reveals every Santa and who guessed right. It all sits on a winter night where snow settles on the page and can be
+and on swap day the organizer reveals every Santa and who guessed right. Each
+person gets a Santa Wrapped card to share, and one click starts next year's
+group, which won't repeat this year's pairs. It all sits on a winter night where snow settles on the page and can be
 pushed around.
 
 ## The hard part
@@ -68,7 +70,7 @@ API Gateway or Lambda logs, and the organizer API never returns the draw.
 
 Open the live app, start a group, and open the invite link in a second browser
 or a private window to join as a friend. To run it without AWS: `npm run dev`
-(no dependencies) and `npm test` (44 tests).
+(no dependencies) and `npm test` (47 tests).
 
 ## AI tools used
 

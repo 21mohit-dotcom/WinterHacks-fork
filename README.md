@@ -38,6 +38,9 @@ Secret Santa over WhatsApp and hits the same problems:
 | **Guess your Santa** | Before the reveal, anyone can lock in a guess at who drew them. At the reveal each person learns whether they were right, and the group sees how many guessed correctly. |
 | **Gift tracking** | Mark your gift sent, with an optional courier and tracking number; your person taps "It arrived". The organizer sees only totals ("3 of 5 gifts sent, 1 arrived"), so an organizer who's also playing can't work out their own Santa. |
 | **The reveal** | On swap day the organizer reveals the Santas. Everyone sees who drew them, whether their guess was right, and the whole loop of who gave to whom, and the group closes. |
+| **Santa Wrapped** | After the reveal, each person gets a picture card of their year: who their Santa was, who they gave to, whether their guess landed, and how many gifts arrived. Share it straight to WhatsApp or Instagram, or save it. |
+| **Do it again next year** | One click after the reveal starts next year's group with the same budget and the swap day a year on. The draw remembers this year's pairs, so nobody gets the same person twice in a row. |
+| **Sleigh bells** | Tearing open an envelope plays a short jingle, made in the browser with Web Audio. The bell at the top mutes it. |
 | **Reminders** | Add the swap day and a "post your gift by" date to your own calendar, and send your private link to yourself on WhatsApp or email so it's never lost. |
 | **A winter night** | Snow falls and settles where real snow could: on boxes, buttons, lines and the flat tops of big letters. Sweep through it with the pointer or tap to knock it loose. Turned off for anyone who prefers reduced motion. |
 
@@ -159,7 +162,7 @@ Requires Node.js 20 or newer. There is nothing to install.
 
 ```bash
 npm run dev     # http://localhost:3000, data kept in .data/local-db.json
-npm test        # 44 tests: draw engine, API, privacy, questions, gifts, ideas, guesses, reveal
+npm test        # 47 tests: draw engine, API, privacy, questions, gifts, ideas, guesses, reveal, next year
 ```
 
 The local server converts each request into the same API Gateway (payload v2)
@@ -256,6 +259,7 @@ All requests and responses are JSON. Person and organizer endpoints take
 | `POST /api/admin/rules/delete` | organizer | Remove a rule. |
 | `POST /api/admin/draw` | organizer | Draw names (`{"redraw": true}` to redraw everyone). |
 | `POST /api/admin/reveal` | organizer | Reveal every Santa to the group and close it. |
+| `POST /api/admin/next` | organizer | After the reveal, start next year's group. Its draw avoids this year's pairs. |
 | `POST /api/admin/people/:id/remove` | organizer | Remove a dropout with the smallest possible change. |
 
 ## Project layout
@@ -272,6 +276,8 @@ app/                    the Lambda function (CodeUri in template.yaml)
   public/               the web app: plain HTML, CSS and JavaScript
     snow.js             snow that settles on the page and can be pushed around
     holiday.js          string lights, stars, the moon and the pines
+    wrapped.js          the Santa Wrapped card, drawn on a canvas
+    sound.js            sleigh bells with Web Audio, and the mute button
 local/server.mjs        local dev server that calls the real Lambda handler
 test/                   node:test suites
 template.yaml           AWS SAM template

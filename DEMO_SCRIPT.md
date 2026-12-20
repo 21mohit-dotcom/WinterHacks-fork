@@ -41,7 +41,7 @@ The reveal goes last because it closes the group.
 | 2:02–2:10 | Asha's window: **Mark as sent**. Organizer page: "1 of 5 gifts sent" | "Gifts are tracked, and the organizer sees only totals." |
 | 2:10–2:35 | AWS Console: CloudFormation stack resources (Lambda function, HTTP API, DynamoDB table). DynamoDB **Explore items**: a group's META item and a P# item with `tokenHash`. Lambda **Monitor** tab or CloudWatch logs | "It runs entirely on AWS from one SAM template. API Gateway gives it a URL, one Lambda function serves the app and the API, and DynamoDB stores each group, its questions and gift status, and Amazon Bedrock writes the gift ideas. Draws and dropouts are DynamoDB transactions, links are stored only as hashes, and groups delete themselves with TTL after Christmas." |
 | 2:35–2:52 | Organizer page: **Reveal the Santas**, confirm. Switch to the window that guessed: "Your Santa was …", whether the guess was right, and a burst of snow | "On swap day the organizer reveals the Santas: everyone finds out who drew them, and who guessed right." |
-| 2:52–2:58 | Stay on the reveal | "Secret Santa, Sorted: fair draws, private wishlists, and no spoilers when plans change. Thanks for watching." |
+| 2:52–2:58 | Scroll to the **Santa Wrapped** card | "Everyone gets a card to share, and next year's group is one click away. Secret Santa, Sorted: fair draws, private wishlists, and no spoilers. Thanks for watching." |
 
 ## Checklist before you upload
 
