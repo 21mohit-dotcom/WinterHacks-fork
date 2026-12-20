@@ -7,8 +7,11 @@ buying for. Then ask your person questions without giving yourself away,
 track the gift until it arrives, and reveal every Santa on the day.
 
 Built for **Winter Hacks 2026** (WeMakeDevs × AWS Builder Center). Runs on
-**AWS Lambda, Amazon API Gateway and Amazon DynamoDB**, deployed with the
-**AWS SAM CLI**.
+**AWS Lambda, Amazon API Gateway, Amazon DynamoDB and Amazon Bedrock**, defined
+in one **AWS SAM** template.
+
+- **Live app:** https://0wdn9vf451.execute-api.ap-south-1.amazonaws.com/
+- **Demo video:** https://youtu.be/xbh3sZN_8XE
 
 ![The start page at night: string lights, a moon, and snow settling on the headline](docs/screenshots/start-page.jpg)
 

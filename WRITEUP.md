@@ -1,7 +1,7 @@
 # Secret Santa, Sorted: Winter Hacks 2026 writeup
 
 **Live app:** https://0wdn9vf451.execute-api.ap-south-1.amazonaws.com/
-**Demo video:** `<paste your YouTube link here>`
+**Demo video:** https://youtu.be/xbh3sZN_8XE
 **Repository:** https://github.com/Anantam-Singh/WinterHacks
 
 ## The problem
@@ -25,8 +25,8 @@ can ask their person questions anonymously and mark the gift sent (the
 recipient taps "It arrived"). Everyone can lock in a guess at who drew them,
 and on swap day the organizer reveals every Santa and who guessed right. Each
 person gets a Santa Wrapped card to share, and one click starts next year's
-group, which won't repeat this year's pairs. It all sits on a winter night where snow settles on the page and can be
-pushed around.
+group, which won't repeat this year's pairs. It all sits on a winter night
+where snow settles on the page and can be pushed around.
 
 ## The hard part
 
@@ -58,9 +58,12 @@ dropout without revealing the assignments.
   group 45 days after the exchange.
 - **Amazon Bedrock** writes gift ideas with Amazon Nova Lite through the
   Converse API. It sees only the wishlist, city, budget and the Santa's hint,
-  never a name or delivery note, and each Santa gets eight rounds.
-- **AWS SAM CLI** defines and deploys the whole stack from `template.yaml` with
-  one `sam deploy`.
+  never a name or delivery note, and each Santa gets eight rounds. If Bedrock
+  can't answer, the app falls back to ideas from the wishlist, so the panel
+  always works.
+- **AWS SAM** defines the whole stack in one `template.yaml`. It deploys with
+  `sam deploy`, or by uploading the template in the AWS CloudFormation console,
+  which is how the live app was deployed.
 
 Privacy is built into that stack: private links carry a 192-bit secret that is
 stored only as a hash, links live in the URL fragment so they never reach
@@ -79,5 +82,4 @@ Claude Code (Anthropic) was used to write the code, tests and documentation.
 ## What's next
 
 Email or WhatsApp reminders through Amazon SES or SNS when names are drawn or
-a question arrives, and gift-swap groups that repeat every year without anyone
-drawing the same person twice.
+a question arrives, and the app in Hindi and other Indian languages.
