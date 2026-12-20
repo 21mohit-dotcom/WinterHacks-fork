@@ -66,11 +66,22 @@ export function wishlistIdeas({ wishlist, budget, currency }) {
   return ideas.slice(0, MAX_IDEAS);
 }
 
-export function createIdeas({ modelId = process.env.BEDROCK_MODEL_ID, region = process.env.AWS_REGION } = {}) {
+// Well under the function's 25 second timeout, so a slow model still leaves
+// time to fall back to the wishlist and save the result.
+const BEDROCK_TIMEOUT_MS = 12_000;
+
+const loadBedrock = () => import('@aws-sdk/client-bedrock-runtime');
+
+export function createIdeas({
+  modelId = process.env.BEDROCK_MODEL_ID,
+  region = process.env.AWS_REGION,
+  timeoutMs = BEDROCK_TIMEOUT_MS,
+  load = loadBedrock,
+} = {}) {
   let clientPromise;
 
   async function fromBedrock(input) {
-    clientPromise ??= import('@aws-sdk/client-bedrock-runtime').then(({ BedrockRuntimeClient, ConverseCommand }) => ({
+    clientPromise ??= load().then(({ BedrockRuntimeClient, ConverseCommand }) => ({
       client: new BedrockRuntimeClient({ region }),
       ConverseCommand,
     }));
@@ -81,6 +92,7 @@ export function createIdeas({ modelId = process.env.BEDROCK_MODEL_ID, region = p
         messages: [{ role: 'user', content: [{ text: prompt(input) }] }],
         inferenceConfig: { maxTokens: 700, temperature: 0.8 },
       }),
+      { abortSignal: AbortSignal.timeout(timeoutMs) },
     );
     const out = (res.output?.message?.content || []).map((c) => c.text || '').join('');
     return parseIdeas(out);
