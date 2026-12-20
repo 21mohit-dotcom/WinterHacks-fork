@@ -113,6 +113,28 @@ export function createDynamoStore(tableName) {
       }
     },
 
+    // Use up one round of gift ideas. The check and the count are one atomic
+    // write. Returns how many are used, or null if there are none left.
+    async claimIdeaRun(groupId, participantId, max) {
+      try {
+        const res = await doc.send(
+          new UpdateCommand({
+            TableName: tableName,
+            Key: personKey(groupId, participantId),
+            UpdateExpression: 'SET #runs = if_not_exists(#runs, :zero) + :one',
+            ConditionExpression: '#active = :true AND (attribute_not_exists(#runs) OR #runs < :max)',
+            ExpressionAttributeNames: { '#runs': 'ideaRuns', '#active': 'active' },
+            ExpressionAttributeValues: { ':zero': 0, ':one': 1, ':max': max, ':true': true },
+            ReturnValues: 'UPDATED_NEW',
+          }),
+        );
+        return res.Attributes.ideaRuns;
+      } catch (err) {
+        if (err.name === 'ConditionalCheckFailedException') return null;
+        throw err;
+      }
+    },
+
     async addMessage(message) {
       const at = String(message.at).padStart(15, '0');
       await doc.send(

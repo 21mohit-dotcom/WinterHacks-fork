@@ -466,11 +466,14 @@ export function createApi(store, { rng = Math.random, now = () => Date.now(), id
     const { group, me } = await asParticipant(req);
     const recipientId = group.status === 'drawn' ? group.assignments[me.participantId] : null;
     if (!recipientId) throw new HttpError(409, "Names haven't been drawn yet.");
-    if ((me.ideaRuns || 0) >= MAX_IDEA_RUNS) {
-      throw new HttpError(429, `You've used all ${MAX_IDEA_RUNS} rounds of ideas for this exchange.`);
-    }
     const recipient = await store.getParticipant(group.groupId, recipientId);
     const hint = text(req.body.hint, { max: 300, label: 'What you know about them' });
+    // Count the round before calling the model, so requests sent at the same
+    // time can't all pass the check and run past the limit.
+    const ideaRuns = await store.claimIdeaRun(me.groupId, me.participantId, MAX_IDEA_RUNS);
+    if (!ideaRuns) {
+      throw new HttpError(429, `You've used all ${MAX_IDEA_RUNS} rounds of ideas for this exchange.`);
+    }
     const result = await ideas({
       wishlist: recipient?.wishlist || '',
       city: recipient?.city || '',
@@ -479,8 +482,8 @@ export function createApi(store, { rng = Math.random, now = () => Date.now(), id
       hint,
     });
     const saved = { for: recipientId, list: result.ideas, source: result.source, hint, at: now() };
-    await store.updateParticipant(me.groupId, me.participantId, { ideas: saved, ideaRuns: (me.ideaRuns || 0) + 1 });
-    return { status: 200, body: ideasView({ ...me, ideas: saved, ideaRuns: (me.ideaRuns || 0) + 1 }, recipientId) };
+    await store.updateParticipant(me.groupId, me.participantId, { ideas: saved });
+    return { status: 200, body: ideasView({ ...me, ideas: saved, ideaRuns }, recipientId) };
   }
 
   // The giver says the gift is on its way (or takes that back). Courier and

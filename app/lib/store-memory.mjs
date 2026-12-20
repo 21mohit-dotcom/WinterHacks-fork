@@ -53,6 +53,16 @@ export function createMemoryStore({ file } = {}) {
       save();
     },
 
+    // Use up one round of gift ideas. Returns how many are used, or null if
+    // there are none left.
+    async claimIdeaRun(groupId, participantId, max) {
+      const current = db.participants[groupId]?.[participantId];
+      if (!current || current.active !== true || (current.ideaRuns || 0) >= max) return null;
+      current.ideaRuns = (current.ideaRuns || 0) + 1;
+      save();
+      return current.ideaRuns;
+    },
+
     // Anonymous questions between a Santa and the person they drew. One
     // thread per pair, so a changed draw starts a fresh conversation.
     async addMessage(message) {
