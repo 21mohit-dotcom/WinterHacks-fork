@@ -75,9 +75,6 @@ Open the live app, start a group, and open the invite link in a second browser
 or a private window to join as a friend. To run it without AWS: `npm run dev`
 (no dependencies) and `npm test` (47 tests).
 
-## AI tools used
-
-AI tools were used during development.
 
 ## What's next
 
