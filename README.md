@@ -11,7 +11,7 @@ Built for **Winter Hacks 2026** (WeMakeDevs × AWS Builder Center). Runs on
 in one **AWS SAM** template.
 
 - **Live app:** https://0wdn9vf451.execute-api.ap-south-1.amazonaws.com/
-- **Demo video:** https://youtu.be/xbh3sZN_8XE
+- **Demo video:** https://youtu.be/DR5q1cGGPyM
 
 ![The start page at night: string lights, a moon, and snow settling on the headline](docs/screenshots/start-page.jpg)
 

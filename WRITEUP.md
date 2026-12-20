@@ -1,7 +1,7 @@
 # Secret Santa, Sorted: Winter Hacks 2026 writeup
 
 **Live app:** https://0wdn9vf451.execute-api.ap-south-1.amazonaws.com/
-**Demo video:** https://youtu.be/xbh3sZN_8XE
+**Demo video:** https://youtu.be/DR5q1cGGPyM
 **Repository:** https://github.com/Anantam-Singh/WinterHacks
 
 ## The problem
