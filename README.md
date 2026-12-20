@@ -298,3 +298,10 @@ template.yaml           AWS SAM template
 ## License
 
 MIT. See [LICENSE](LICENSE).
+
+## Team OutLiers
+
+- **Ayush Soni** (Team Lead)
+- **Anantam Singh**
+- **Prakhar Agnihotri**
+- **Mohit Sharma**
