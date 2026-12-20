@@ -499,8 +499,17 @@ function renderHome() {
         </div>
         <div class="form-row">
           <div class="field">
-            <label for="g-budget">Budget per gift (₹)</label>
+            <label for="g-budget">Budget per gift</label>
             <input id="g-budget" name="budget" type="number" inputmode="numeric" min="0" max="100000" step="50" value="500" required>
+          </div>
+          <div class="field">
+            <label for="g-currency">Currency</label>
+            <select id="g-currency" name="currency">
+              <option value="INR" selected>₹ Indian rupee</option>
+              <option value="USD">$ US dollar</option>
+              <option value="EUR">€ Euro</option>
+              <option value="GBP">£ British pound</option>
+            </select>
           </div>
           <div class="field">
             <label for="g-date">Swap day</label>
@@ -533,7 +542,7 @@ function renderHome() {
       organizerName: String(data.get('organizerName') || ''),
       budget: data.get('budget') === '' ? null : Number(data.get('budget')),
       exchangeDate: String(data.get('exchangeDate') || ''),
-      currency: 'INR',
+      currency: String(data.get('currency') || 'INR'),
     };
     await busy(form.querySelector('[type=submit]'), 'Creating…', async () => {
       try {
