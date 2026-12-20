@@ -4,7 +4,7 @@
 //
 // The organizer can manage the group but can never read the draw. Each person
 // can read exactly one assignment: their own.
-import { draw, addPerson, removePerson, repairAfterRule, DrawError } from './draw.mjs';
+import { draw, addPerson, removePerson, repairAfterRule, violations, DrawError } from './draw.mjs';
 import { newId, newSecret, hashSecret, makeToken, parseToken, secretMatches } from './tokens.mjs';
 import { ConflictError, GoneError } from './store.mjs';
 import { wishlistIdeas } from './ideas.mjs';
@@ -102,6 +102,31 @@ const threadFor = (messages, myRole) =>
 const sentTo = (person, recipientId) => (person?.gift && person.gift.to === recipientId ? person.gift : null);
 const arrivedFrom = (person, santaId) =>
   person?.arrived && santaId && person.arrived.from === santaId ? person.arrived : null;
+
+// Last year's pairs as one-way rules, matched by name.
+function lastYearRules(group, people) {
+  const idByName = new Map(people.map((p) => [p.name.toLowerCase(), p.participantId]));
+  return (group.lastYear || [])
+    .map(([giver, recipient]) => [idByName.get(giver), idByName.get(recipient), true])
+    .filter(([a, b]) => a && b);
+}
+
+// Run a small fix to the draw without giving anyone last year's person again.
+// Changing few envelopes matters more, so if avoiding a repeat would take a
+// full redraw (or the draw already had repeats), only the organizer's rules count.
+function repairAvoidingRepeats(group, people, exclusions, repair) {
+  const lastYear = lastYearRules(group, people);
+  if (lastYear.length && !violations(group.assignments, lastYear).length) {
+    try {
+      const result = repair([...exclusions, ...lastYear]);
+      if (result.method !== 'redraw') return result;
+    } catch (err) {
+      if (!(err instanceof DrawError)) throw err;
+    }
+  }
+  return repair(exclusions);
+}
+
 // Once the organizer reveals the Santas, the draw is final.
 function assertOpen(group) {
   if (group.revealedAt) throw new HttpError(409, 'The Santas have been revealed, so this group is closed.');
@@ -300,7 +325,9 @@ export function createApi(store, { rng = Math.random, now = () => Date.now(), id
       let next = group;
       if (group.status === 'drawn') {
         // Late arrival: splice them into the existing loop.
-        const result = addPerson(group.assignments, participantId, group.exclusions, rng);
+        const result = repairAvoidingRepeats(group, [...people, me], group.exclusions, (rules) =>
+          addPerson(group.assignments, participantId, rules, rng),
+        );
         next = { ...group, assignments: result.assignments, changedAt: markChanged(group.changedAt, result.changed) };
       }
       // Committing the group (even unchanged) bumps its version, so a draw
@@ -596,7 +623,9 @@ export function createApi(store, { rng = Math.random, now = () => Date.now(), id
       let next = { ...group, exclusions };
       try {
         if (group.status === 'drawn') {
-          const result = repairAfterRule(group.assignments, exclusions, rng);
+          const result = repairAvoidingRepeats(group, people, exclusions, (rules) =>
+            repairAfterRule(group.assignments, rules, rng),
+          );
           next = { ...next, assignments: result.assignments, changedAt: markChanged(group.changedAt, result.changed) };
         } else if (ids.length >= 3) {
           draw(ids, exclusions, rng); // feasibility check only
@@ -632,11 +661,7 @@ export function createApi(store, { rng = Math.random, now = () => Date.now(), id
       }
       const people = await activePeople(group.groupId);
       const ids = people.map((p) => p.participantId);
-      // Last year's pairs, matched by name: nobody gives to the same person again.
-      const idByName = new Map(people.map((p) => [p.name.toLowerCase(), p.participantId]));
-      const lastYear = (group.lastYear || [])
-        .map(([giver, recipient]) => [idByName.get(giver), idByName.get(recipient), true])
-        .filter(([a, b]) => a && b);
+      const lastYear = lastYearRules(group, people);
       let result;
       let repeats = false;
       try {
@@ -731,7 +756,9 @@ export function createApi(store, { rng = Math.random, now = () => Date.now(), id
       if (group.status === 'drawn') {
         let result;
         try {
-          result = removePerson(group.assignments, pid, exclusions, rng);
+          result = repairAvoidingRepeats(group, people, exclusions, (rules) =>
+            removePerson(group.assignments, pid, rules, rng),
+          );
         } catch (err) {
           if (err instanceof DrawError) {
             throw drawProblem(
