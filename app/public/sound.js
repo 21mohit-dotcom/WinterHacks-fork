@@ -5,7 +5,29 @@
 const KEY = 'santa.sound';
 let ctx = null;
 
-export const soundOn = () => localStorage.getItem(KEY) !== 'off';
+// Storage can be blocked (strict cookie settings, some in-app browsers), and
+// then even reading it throws. The choice still holds until the page closes.
+let choice = null;
+
+function readChoice() {
+  if (choice) return choice;
+  try {
+    return localStorage.getItem(KEY);
+  } catch {
+    return null;
+  }
+}
+
+function saveChoice(value) {
+  choice = value;
+  try {
+    localStorage.setItem(KEY, value);
+  } catch {
+    /* storage unavailable */
+  }
+}
+
+export const soundOn = () => readChoice() !== 'off';
 
 function audio() {
   if (!ctx) {
@@ -58,7 +80,7 @@ export function wireSoundToggle(button) {
   };
   paint();
   button.addEventListener('click', () => {
-    localStorage.setItem(KEY, soundOn() ? 'off' : 'on');
+    saveChoice(soundOn() ? 'off' : 'on');
     paint();
     if (soundOn()) jingle();
   });

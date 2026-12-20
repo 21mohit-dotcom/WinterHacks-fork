@@ -204,6 +204,18 @@ const flash = {
   },
 };
 
+// True the first time it is asked about a key in this tab. If storage is
+// blocked it always says yes, which only means the snow celebrates again.
+function firstTime(key) {
+  try {
+    if (sessionStorage.getItem(key)) return false;
+    sessionStorage.setItem(key, '1');
+  } catch {
+    /* storage unavailable */
+  }
+  return true;
+}
+
 async function api(path, { method = 'GET', token, body } = {}) {
   let res;
   try {
@@ -1195,8 +1207,7 @@ async function renderMe(token, { quiet = false } = {}) {
   wireCopy();
 
   // The first time someone sees their Santa, the snow celebrates with them.
-  if (data.reveal && !sessionStorage.getItem(`santa.celebrated.${groupId}`)) {
-    sessionStorage.setItem(`santa.celebrated.${groupId}`, '1');
+  if (data.reveal && firstTime(`santa.celebrated.${groupId}`)) {
     setTimeout(() => snowBurst(app.querySelector('.reveal-name')), 250);
   }
   if (data.reveal) wireWrapped(app, data);
